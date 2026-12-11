@@ -3,6 +3,7 @@ import cors from "cors";
 import express from "express";
 import { connectDatabase } from "./config/db.js";
 import { connectRedis } from "./config/redis.js";
+import { demoFaultEndpoint } from "./controllers/errorController.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import authRoutes from "./routes/authRoutes.js";
 import errorRoutes from "./routes/errorRoutes.js";
@@ -19,6 +20,7 @@ app.get("/api/health", (req, res) => {
 
 app.use("/api/auth", authRoutes);
 app.use("/api/errors", errorRoutes);
+app.all("/api/demo/fault", demoFaultEndpoint);
 
 app.use(errorHandler);
 

@@ -64,7 +64,7 @@ export async function listDevelopers(req, res, next) {
     const [developers, activeCounts] = await Promise.all([
       User.find({ role: "dev" }).select("name email role").sort({ name: 1 }).lean(),
       ErrorLog.aggregate([
-        { $match: { status: { $ne: "resolved" }, assignedTo: { $ne: null } } },
+        { $match: { status: "investigating", assignedTo: { $ne: null } } },
         { $group: { _id: "$assignedTo", count: { $sum: 1 } } },
       ]),
     ]);

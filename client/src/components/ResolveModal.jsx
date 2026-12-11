@@ -26,9 +26,9 @@ export default function ResolveModal({
     return null;
   }
 
-  async function handleSubmit(event) {
+  function handleSubmit(event) {
     event.preventDefault();
-    await onResolve({
+    onResolve({
       id: incident._id,
       testCaseRef: testCaseRef.trim(),
       resolutionNote: resolutionNote.trim(),

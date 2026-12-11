@@ -174,7 +174,7 @@ export default function IncidentTable({
             {!isLoading && items.length === 0 && (
               <tr>
                 <td colSpan={7} className="py-12 text-center text-xs text-[#888888]">
-                  No incidents match the current filters. Use the Fault Simulator above to generate sample errors.
+                  No incidents match the current filters. Probe a backend URL above or ingest errors via POST /api/errors.
                 </td>
               </tr>
             )}
@@ -287,16 +287,17 @@ export default function IncidentTable({
                           </>
                         )}
 
-                        {incident.status !== "resolved" && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenResolve(incident)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#EAEAEA] bg-white hover:bg-[#F5F5F5] text-[#171717] transition-colors"
-                          >
-                            <CheckCircle2 className="w-3 h-3" />
-                            Resolve
-                          </button>
-                        )}
+                        {incident.status === "investigating" &&
+                          (isLead || incident.assignedTo?._id === currentUser.id) && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenResolve(incident)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#EAEAEA] bg-white hover:bg-[#F5F5F5] text-[#171717] transition-colors"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              Resolve
+                            </button>
+                          )}
 
                         <button
                           type="button"

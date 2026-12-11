@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import apiClient from "./api/client.js";
 import DetailModal from "./components/DetailModal.jsx";
@@ -8,6 +8,8 @@ import LoginBanner from "./components/LoginBanner.jsx";
 import Navbar from "./components/Navbar.jsx";
 import ResolveModal from "./components/ResolveModal.jsx";
 import SimulatorBar from "./components/SimulatorBar.jsx";
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 /**
  * Reads persisted user profile from localStorage on initial load.
@@ -27,7 +29,8 @@ function getStoredUser() {
 }
 
 /**
- * Root PulseGuard dashboard application using TanStack Query for client-side caching.
+ * Root PulseGuard dashboard application using TanStack Query for client-side caching
+ * and Server-Sent Events (backed by Redis Pub/Sub) for real-time updates.
  *
  * @returns {JSX.Element}
  */
@@ -44,11 +47,51 @@ export default function App() {
   const [resolveTarget, setResolveTarget] = useState(null);
   const [resolveError, setResolveError] = useState("");
   const [detailTarget, setDetailTarget] = useState(null);
-  const [activePreset, setActivePreset] = useState(null);
   const [assigningId, setAssigningId] = useState(null);
   const [lastProbeResult, setLastProbeResult] = useState(null);
+  const [isStreamConnected, setIsStreamConnected] = useState(false);
 
-  const isAuthenticated = Boolean(user && localStorage.getItem("pulseguard_token"));
+  const token = localStorage.getItem("pulseguard_token");
+  const isAuthenticated = Boolean(user && token);
+
+  function invalidateDashboard() {
+    queryClient.invalidateQueries({ queryKey: ["stats"] });
+    queryClient.invalidateQueries({ queryKey: ["errors"] });
+    queryClient.invalidateQueries({ queryKey: ["developers"] });
+  }
+
+  // Subscribe to Redis Pub/Sub events via SSE so Postman/external faults appear immediately.
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      setIsStreamConnected(false);
+      return undefined;
+    }
+
+    const streamUrl = `${API_BASE_URL}/errors/stream?token=${encodeURIComponent(token)}`;
+    const eventSource = new EventSource(streamUrl);
+
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.type === "connected") {
+          setIsStreamConnected(true);
+          return;
+        }
+        invalidateDashboard();
+      } catch {
+        // Ignore malformed SSE frames.
+      }
+    };
+
+    eventSource.onerror = () => {
+      setIsStreamConnected(false);
+    };
+
+    return () => {
+      setIsStreamConnected(false);
+      eventSource.close();
+    };
+  }, [isAuthenticated, token]);
 
   const statsQuery = useQuery({
     queryKey: ["stats"],
@@ -86,12 +129,6 @@ export default function App() {
     staleTime: 5 * 60_000,
   });
 
-  function invalidateDashboard() {
-    queryClient.invalidateQueries({ queryKey: ["stats"] });
-    queryClient.invalidateQueries({ queryKey: ["errors"] });
-    queryClient.invalidateQueries({ queryKey: ["developers"] });
-  }
-
   const probeMutation = useMutation({
     mutationFn: async (url) => {
       const response = await apiClient.post("/errors/probe", { url });
@@ -102,19 +139,6 @@ export default function App() {
       if (data.errorLog) {
         invalidateDashboard();
       }
-    },
-  });
-
-  const simulateMutation = useMutation({
-    mutationFn: async (preset) => {
-      setActivePreset(preset);
-      await apiClient.post("/errors/simulate", { preset });
-    },
-    onSuccess: () => {
-      invalidateDashboard();
-    },
-    onSettled: () => {
-      setActivePreset(null);
     },
   });
 
@@ -198,12 +222,10 @@ export default function App() {
         <KpiCards stats={statsQuery.data} isLoading={statsQuery.isLoading} />
 
         <SimulatorBar
-          onSimulate={(preset) => simulateMutation.mutate(preset)}
-          isSimulating={simulateMutation.isPending}
-          activePreset={activePreset}
           onProbe={(url) => probeMutation.mutate(url)}
           isProbing={probeMutation.isPending}
           lastProbeResult={lastProbeResult}
+          isStreamConnected={isStreamConnected}
         />
 
         <IncidentTable
@@ -229,13 +251,16 @@ export default function App() {
         />
       </main>
 
-      <ResolveModal
-        incident={resolveTarget}
-        onClose={() => setResolveTarget(null)}
-        onResolve={(payload) => resolveMutation.mutateAsync(payload)}
-        isSubmitting={resolveMutation.isPending}
-        errorMessage={resolveError}
-      />
+      {resolveTarget && (
+        <ResolveModal
+          key={resolveTarget._id}
+          incident={resolveTarget}
+          onClose={() => setResolveTarget(null)}
+          onResolve={(payload) => resolveMutation.mutate(payload)}
+          isSubmitting={resolveMutation.isPending}
+          errorMessage={resolveError}
+        />
+      )}
 
       <DetailModal
         incident={detailTarget}
@@ -244,4 +269,3 @@ export default function App() {
     </div>
   );
 }
-

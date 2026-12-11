@@ -54,7 +54,11 @@ describe("PulseGuard Backend Workflows", () => {
   before(async () => {
     serverProcess = spawn("node", ["src/index.js"], {
       cwd: process.cwd(),
-      env: { ...process.env, PORT: String(TEST_PORT) },
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        REDIS_KEY_PREFIX: "pulseguard_test",
+      },
       stdio: "pipe",
     });
 
@@ -91,7 +95,21 @@ describe("PulseGuard Backend Workflows", () => {
     const { errorLog } = await ingestRes.json();
     assert.equal(errorLog.status, "open");
 
-    // 2. Non-happy: Developer attempts to assign (should fail with 403).
+    // 2. Non-happy: Developer attempts to resolve an unassigned open incident (should fail with 400).
+    const unassignedResolveRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${devToken}`,
+      },
+      body: JSON.stringify({
+        testCaseRef: "payment.test.js: rejects missing amount",
+        resolutionNote: "Attempted resolve before assignment",
+      }),
+    });
+    assert.equal(unassignedResolveRes.status, 400);
+
+    // 3. Non-happy: Developer attempts to assign (should fail with 403).
     const devAssignRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
       method: "PATCH",
       headers: {
@@ -197,7 +215,17 @@ describe("PulseGuard Backend Workflows", () => {
     const statsHit = await statsHitRes.json();
     assert.equal(statsHit.source, "cache");
 
-    // 3. Resolve the incident, then re-ingest to trigger regression reopening + cache invalidation.
+    // 3. Assign then resolve the incident, then re-ingest to trigger regression reopening + cache invalidation.
+    const assignBurstRes = await fetch(`${BASE_URL}/errors/${incidentId}/assign`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${leadToken}`,
+      },
+      body: JSON.stringify({ assignedTo: devUserId }),
+    });
+    assert.equal(assignBurstRes.status, 200);
+
     const resolveRes = await fetch(`${BASE_URL}/errors/${incidentId}/resolve`, {
       method: "PATCH",
       headers: {

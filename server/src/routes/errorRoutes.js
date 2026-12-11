@@ -6,7 +6,7 @@ import {
   listErrors,
   probeTarget,
   resolveError,
-  simulateErrors,
+  streamErrors,
 } from "../controllers/errorController.js";
 import { requireRole, verifyToken } from "../middleware/auth.js";
 import { requireBodyFields } from "../middleware/validateRequest.js";
@@ -14,14 +14,14 @@ import { requireBodyFields } from "../middleware/validateRequest.js";
 const router = Router();
 
 /**
+ * GET /api/errors/stream - Real-time SSE stream backed by Redis Pub/Sub.
+ */
+router.get("/stream", verifyToken, streamErrors);
+
+/**
  * GET /api/errors/stats - Cached summary counts for KPI cards.
  */
 router.get("/stats", verifyToken, getErrorStats);
-
-/**
- * POST /api/errors/simulate - Trigger preset 500, 429, or 401 faults.
- */
-router.post("/simulate", simulateErrors);
 
 /**
  * POST /api/errors/probe - Probe an external backend URL and ingest 4xx/5xx/offline faults.
@@ -50,7 +50,7 @@ router.patch(
 );
 
 /**
- * PATCH /api/errors/:id/resolve - Resolve an incident with mandatory test proof and note.
+ * PATCH /api/errors/:id/resolve - Resolve an assigned incident with mandatory test proof and note.
  */
 router.patch(
   "/:id/resolve",
@@ -60,4 +60,3 @@ router.patch(
 );
 
 export default router;
-

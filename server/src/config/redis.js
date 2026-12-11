@@ -1,21 +1,26 @@
+import { EventEmitter } from "node:events";
 import { createClient } from "redis";
 
-export const STATS_CACHE_KEY = "pulseguard:stats";
+const KEY_PREFIX = process.env.REDIS_KEY_PREFIX || "pulseguard";
+export const STATS_CACHE_KEY = `${KEY_PREFIX}:stats`;
 export const STATS_CACHE_TTL_SECONDS = 10;
+export const EVENTS_CHANNEL = `${KEY_PREFIX}:events`;
 
+const localEventBus = new EventEmitter();
 let redisClient = null;
+let redisSubscriber = null;
 let isRedisReady = false;
 
 /**
- * Initializes the Redis client using REDIS_URL.
- * If Redis is unreachable, logs a warning and allows the server to fall back to MongoDB.
+ * Initializes the Redis client and a dedicated Pub/Sub subscriber client.
+ * Falls back to MongoDB and an in-process EventEmitter if Redis is unreachable.
  *
  * @returns {Promise<void>}
  */
 export async function connectRedis() {
   const redisUrl = process.env.REDIS_URL;
   if (!redisUrl) {
-    console.warn("REDIS_URL not set; running without Redis cache");
+    console.warn("REDIS_URL not set; running without Redis cache/pubsub");
     return;
   }
 
@@ -39,14 +44,22 @@ export async function connectRedis() {
 
   redisClient.on("error", (error) => {
     isRedisReady = false;
-    console.warn("Redis unavailable, using MongoDB fallback:", error.message);
+    console.warn("Redis unavailable, using fallback:", error.message);
   });
 
   try {
     await redisClient.connect();
+    redisSubscriber = redisClient.duplicate();
+    redisSubscriber.on("error", (error) => {
+      console.warn("Redis subscriber error:", error.message);
+    });
+    await redisSubscriber.connect();
+    await redisSubscriber.subscribe(EVENTS_CHANNEL, (message) => {
+      localEventBus.emit("incident", message);
+    });
   } catch (error) {
     isRedisReady = false;
-    console.warn("Initial Redis connection failed, continuing without cache:", error.message);
+    console.warn("Initial Redis connection failed, using fallback:", error.message);
   }
 }
 
@@ -109,3 +122,37 @@ export async function invalidateStatsCache() {
   }
 }
 
+/**
+ * Publishes an incident lifecycle event to Redis Pub/Sub (or local bus fallback)
+ * so connected SSE clients update immediately without polling.
+ *
+ * @param {object} eventPayload
+ * @returns {Promise<void>}
+ */
+export async function publishErrorEvent(eventPayload) {
+  const serialized = JSON.stringify(eventPayload);
+
+  if (redisClient && isRedisReady) {
+    try {
+      await redisClient.publish(EVENTS_CHANNEL, serialized);
+      return;
+    } catch (error) {
+      console.warn("Redis publish failed, emitting locally:", error.message);
+    }
+  }
+
+  localEventBus.emit("incident", serialized);
+}
+
+/**
+ * Subscribes a listener to incident events and returns an unsubscribe function.
+ *
+ * @param {(serializedPayload: string) => void} listener
+ * @returns {() => void}
+ */
+export function subscribeToErrorEvents(listener) {
+  localEventBus.on("incident", listener);
+  return () => {
+    localEventBus.off("incident", listener);
+  };
+}

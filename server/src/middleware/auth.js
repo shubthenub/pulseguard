@@ -11,12 +11,20 @@ import jwt from "jsonwebtoken";
  */
 export function verifyToken(req, res, next) {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+  let token = "";
+
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    token = authHeader.slice(7).trim();
+  } else if (req.query && typeof req.query.token === "string") {
+    // Allow query token for browser EventSource SSE connections.
+    token = req.query.token.trim();
+  }
+
+  if (!token) {
     res.status(401).json({ error: "Authorization token is required" });
     return;
   }
 
-  const token = authHeader.slice(7).trim();
   const jwtSecret = process.env.JWT_SECRET;
   if (!jwtSecret) {
     res.status(500).json({ error: "Server JWT configuration is missing" });

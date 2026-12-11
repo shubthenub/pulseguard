@@ -3,41 +3,10 @@ import User from "../models/User.js";
 import {
   getCachedStats,
   invalidateStatsCache,
+  publishErrorEvent,
   setCachedStats,
+  subscribeToErrorEvents,
 } from "../config/redis.js";
-
-const PRESET_FAULTS = {
-  "500": {
-    endpoint: "/api/payments/checkout",
-    method: "POST",
-    statusCode: 500,
-    message: "TypeError: Cannot read properties of undefined (reading 'amount')",
-    stackTrace:
-      "TypeError: Cannot read properties of undefined (reading 'amount')\n" +
-      "    at processCheckout (src/services/paymentService.js:42:18)\n" +
-      "    at async handleCheckout (src/controllers/paymentController.js:19:5)",
-  },
-  "429": {
-    endpoint: "/api/webhooks/stripe",
-    method: "POST",
-    statusCode: 429,
-    message: "RateLimitError: Upstream gateway quota exceeded (429 Too Many Requests)",
-    stackTrace:
-      "RateLimitError: Upstream gateway quota exceeded (429 Too Many Requests)\n" +
-      "    at dispatchWebhook (src/services/webhookClient.js:88:11)\n" +
-      "    at async retryQueueWorker (src/workers/webhookWorker.js:31:7)",
-  },
-  "401": {
-    endpoint: "/api/auth/refresh",
-    method: "POST",
-    statusCode: 401,
-    message: "JsonWebTokenError: jwt expired",
-    stackTrace:
-      "JsonWebTokenError: jwt expired\n" +
-      "    at verifyRefreshToken (src/middleware/auth.js:27:19)\n" +
-      "    at async refreshSession (src/controllers/authController.js:64:14)",
-  },
-};
 
 /**
  * Extracts a deterministic error signature from the first non-empty line of stackTrace or message.
@@ -54,12 +23,13 @@ function buildErrorSignature(message, stackTrace) {
 
 /**
  * Upserts an incoming error log by (endpoint, statusCode, errorSignature).
- * Uses atomic $inc updates and handles E11000 races during concurrent bursts.
+ * Uses atomic $inc updates, handles E11000 races, invalidates Redis stats,
+ * and publishes a real-time event over Redis Pub/Sub.
  *
  * @param {object} input
  * @returns {Promise<{ errorLog: object, outcome: string }>}
  */
-async function upsertErrorIncident(input) {
+export async function upsertErrorIncident(input) {
   const endpoint = String(input.endpoint).trim();
   const method = input.method ? String(input.method).toUpperCase().trim() : "GET";
   const statusCode = Number(input.statusCode);
@@ -86,6 +56,7 @@ async function upsertErrorIncident(input) {
         lastSeenAt: now,
       });
       await invalidateStatsCache();
+      await publishErrorEvent({ type: "created", id: created._id.toString() });
       return { errorLog: created, outcome: "created" };
     } catch (error) {
       // Another concurrent request created this signature first; fall through to atomic increment.
@@ -122,6 +93,7 @@ async function upsertErrorIncident(input) {
   );
 
   await invalidateStatsCache();
+  await publishErrorEvent({ type: outcome, id: updated._id.toString() });
   return { errorLog: updated, outcome };
 }
 
@@ -264,6 +236,36 @@ export async function getErrorStats(req, res, next) {
 }
 
 /**
+ * Streams real-time incident events to the browser via Server-Sent Events (SSE),
+ * backed by Redis Pub/Sub so no client polling is required.
+ *
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @returns {void}
+ */
+export function streamErrors(req, res) {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders();
+
+  res.write(`data: ${JSON.stringify({ type: "connected" })}\n\n`);
+
+  const unsubscribe = subscribeToErrorEvents((serializedPayload) => {
+    res.write(`data: ${serializedPayload}\n\n`);
+  });
+
+  const heartbeat = setInterval(() => {
+    res.write(": heartbeat\n\n");
+  }, 25_000);
+
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  });
+}
+
+/**
  * Assigns an open error incident to a developer and transitions it to investigating.
  * Restricted to users with the "lead" role.
  *
@@ -300,6 +302,7 @@ export async function assignError(req, res, next) {
 
     await errorLog.save();
     await invalidateStatsCache();
+    await publishErrorEvent({ type: "assigned", id: errorLog._id.toString() });
 
     const populated = await ErrorLog.findById(errorLog._id)
       .populate("assignedTo", "name email role")
@@ -319,7 +322,8 @@ export async function assignError(req, res, next) {
 }
 
 /**
- * Resolves an error incident after verifying mandatory testCaseRef and resolutionNote proof.
+ * Resolves an assigned ("investigating") error incident after verifying mandatory
+ * testCaseRef and resolutionNote proof. Unassigned open incidents cannot be resolved.
  *
  * @param {import("express").Request} req
  * @param {import("express").Response} res
@@ -350,6 +354,20 @@ export async function resolveError(req, res, next) {
       return;
     }
 
+    if (errorLog.status !== "investigating" || !errorLog.assignedTo) {
+      res.status(400).json({
+        error: "Incident must be assigned to a developer before it can be resolved",
+      });
+      return;
+    }
+
+    if (req.user.role === "dev" && errorLog.assignedTo.toString() !== req.user.id) {
+      res.status(403).json({
+        error: "Only the assigned developer or a Team Lead can resolve this incident",
+      });
+      return;
+    }
+
     errorLog.status = "resolved";
     errorLog.testCaseRef = testCaseRef;
     errorLog.resolutionNote = resolutionNote;
@@ -357,6 +375,7 @@ export async function resolveError(req, res, next) {
 
     await errorLog.save();
     await invalidateStatsCache();
+    await publishErrorEvent({ type: "resolved", id: errorLog._id.toString() });
 
     const populated = await ErrorLog.findById(errorLog._id)
       .populate("assignedTo", "name email role")
@@ -376,41 +395,7 @@ export async function resolveError(req, res, next) {
 }
 
 /**
- * Triggers realistic preset faults (500, 429, 401) for testing grouping, triage, and regression.
- *
- * @param {import("express").Request} req
- * @param {import("express").Response} res
- * @param {import("express").NextFunction} next
- * @returns {Promise<void>}
- */
-export async function simulateErrors(req, res, next) {
-  try {
-    const requestedPreset = req.body?.preset ? String(req.body.preset) : "all";
-
-    let presetsToRun = [];
-    if (requestedPreset === "all") {
-      presetsToRun = Object.values(PRESET_FAULTS);
-    } else if (PRESET_FAULTS[requestedPreset]) {
-      presetsToRun = [PRESET_FAULTS[requestedPreset]];
-    } else {
-      res.status(400).json({ error: "Invalid preset. Use '500', '429', '401', or 'all'" });
-      return;
-    }
-
-    const results = [];
-    for (const preset of presetsToRun) {
-      const result = await upsertErrorIncident(preset);
-      results.push(result);
-    }
-
-    res.status(201).json({ simulated: results });
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Probes an external backend URL in real time and automatically ingests any
+ * Probes an external backend URL and automatically ingests any
  * 4xx/5xx HTTP response or connection failure (e.g. offline service -> 503).
  *
  * @param {import("express").Request} req
@@ -483,3 +468,49 @@ export async function probeTarget(req, res, next) {
   }
 }
 
+/**
+ * Demo faulty API endpoint meant to be called from Postman or another client.
+ * Intentionally fails with the requested ?code=500|404|429 and publishes the fault
+ * to PulseGuard in real time.
+ *
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ * @returns {Promise<void>}
+ */
+export async function demoFaultEndpoint(req, res, next) {
+  try {
+    const requestedCode = Number(req.query.code || 500);
+    const statusCode = [401, 404, 429, 500, 502, 503].includes(requestedCode)
+      ? requestedCode
+      : 500;
+
+    const faultMessages = {
+      401: "UnauthorizedError: Invalid or expired API session token",
+      404: "NotFoundError: Requested order resource was not found",
+      429: "RateLimitError: Too many requests sent to checkout service",
+      500: "TypeError: Cannot read properties of undefined (reading 'paymentIntent')",
+      502: "BadGatewayError: Upstream billing provider returned invalid response",
+      503: "ServiceUnavailableError: Downstream inventory database unavailable",
+    };
+
+    const message = faultMessages[statusCode];
+    const stackTrace = `${message}\n    at demoFaultHandler (src/controllers/errorController.js:390:11)\n    at Layer.handle [as handle_request] (express/lib/router/layer.js:95:5)`;
+
+    const { errorLog, outcome } = await upsertErrorIncident({
+      endpoint: req.originalUrl.split("?")[0],
+      method: req.method,
+      statusCode,
+      message,
+      stackTrace,
+    });
+
+    res.status(statusCode).json({
+      error: message,
+      pulseguardIncidentId: errorLog._id,
+      outcome,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
