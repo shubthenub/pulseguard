@@ -10,9 +10,10 @@ PulseGuard is a minimal MERN application for capturing API faults, deduplicating
 
 ## Problem & Workflow
 
-1. **Authentication (`/api/auth/login`):** Two demo accounts are seeded automatically on server startup:
+1. **Authentication (`/api/auth/login`):** Three demo accounts are seeded automatically on server startup:
    - Team Lead: `lead@pulseguard.dev` / `demo123` (`role: "lead"`)
-   - Developer: `dev@pulseguard.dev` / `demo123` (`role: "dev"`, `name: "Shashank"`)
+   - Developer 1: `dev@pulseguard.dev` / `demo123` (`role: "dev"`, `name: "Shashank"`)
+   - Developer 2: `dev2@pulseguard.dev` / `demo123` (`role: "dev"`, `name: "Aarav"`)
 2. **Error Ingestion & Deduplication (`POST /api/errors`):** Incoming faults are matched by `endpoint + statusCode + errorSignature` (first line of `stackTrace` or `message`).
    - New errors are created as `open` with `occurrenceCount: 1`.
    - Matching `open` or `investigating` errors increment `occurrenceCount` and update `lastSeenAt`.
@@ -26,7 +27,7 @@ PulseGuard is a minimal MERN application for capturing API faults, deduplicating
 - **Database:** MongoDB 7 (via Docker)
 - **Cache:** Redis 7 Alpine (via Docker)
 - **Backend:** Node.js, Express, Mongoose, JWT, bcryptjs
-- **Frontend:** React, Vite, Tailwind CSS, Lucide Icons
+- **Frontend:** React, Vite, Tailwind CSS, Lucide Icons, Axios, TanStack React Query (`@tanstack/react-query`)
 
 ## Prerequisites & Docker Setup
 
@@ -61,7 +62,19 @@ The backend listens on `http://localhost:5000` by default.
 
 ### Frontend (`client/`)
 
-- *Frontend setup instructions will be added in Phase 3.*
+```bash
+cd client
+cp .env.example .env
+npm install
+npm run dev
+```
+
+The frontend runs on `http://localhost:5173`.
+
+### Frontend Architecture Notes
+
+- **Client-Side Caching (TanStack React Query):** Configured in `client/src/main.jsx` with `staleTime: 15_000` and `refetchOnWindowFocus: false` to prevent unwanted refetching across tab switches and filter toggles, while invalidating `["stats"]` and `["errors"]` automatically after simulate, assign, or resolve mutations.
+- **Vercel-Inspired Minimal UI:** Uses a clean `#FAFAFA` / `#FFFFFF` / `1px solid #EAEAEA` layout with monospace endpoint/stack formatting, skeleton KPI cards, and skeleton table rows for simplicity and clarity without custom design-system overhead.
 
 ## API Reference
 
@@ -72,10 +85,16 @@ The backend listens on `http://localhost:5000` by default.
 | `GET` | `/api/auth/developers` | JWT | List developer accounts for assignment |
 | `POST` | `/api/errors` | Public | Ingest error (`endpoint`, `statusCode`, `message`, optional `method`, `stackTrace`) |
 | `POST` | `/api/errors/simulate` | Public | Trigger preset faults (`preset`: `"500"`, `"429"`, `"401"`, or `"all"`) |
+| `POST` | `/api/errors/probe` | JWT | Probe an external backend URL and ingest `4xx`/`5xx` or offline (`503`) faults |
 | `GET` | `/api/errors` | JWT | Paginated list (`status`, `category`, `search`, `page`, `limit`) |
 | `GET` | `/api/errors/stats` | JWT | KPI counts (Redis-cached 10s TTL) |
 | `PATCH` | `/api/errors/:id/assign` | JWT (`lead`) | Assign open incident (`assignedTo`) |
 | `PATCH` | `/api/errors/:id/resolve` | JWT | Resolve incident (`testCaseRef`, `resolutionNote`) |
+
+### Monitoring a Real External Backend
+
+- **Live Target Probe (UI):** Enter any target backend URL (e.g. `http://localhost:4000/api/missing`) in the **Live Target Probe** bar and click **Probe Now** (or enable **Auto-Poll (5s)**). If the plugged-in backend is offline (`503`) or returns a `4xx`/`5xx` (e.g. `404`), PulseGuard ingests and deduplicates it in real time.
+- **Direct Error Forwarding:** Any external Express app can forward unhandled errors by calling `POST http://localhost:5000/api/errors` with `{ endpoint, method, statusCode, message, stackTrace }`.
 
 ## Known Limitations
 

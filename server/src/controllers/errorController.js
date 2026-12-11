@@ -409,3 +409,77 @@ export async function simulateErrors(req, res, next) {
   }
 }
 
+/**
+ * Probes an external backend URL in real time and automatically ingests any
+ * 4xx/5xx HTTP response or connection failure (e.g. offline service -> 503).
+ *
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ * @returns {Promise<void>}
+ */
+export async function probeTarget(req, res, next) {
+  try {
+    const rawUrl = String(req.body.url || "").trim();
+    const method = req.body.method ? String(req.body.method).toUpperCase().trim() : "GET";
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: "Provide a valid http:// or https:// target URL" });
+      return;
+    }
+
+    if (!["http:", "https:"].includes(parsedUrl.protocol)) {
+      res.status(400).json({ error: "Target URL must use http or https" });
+      return;
+    }
+
+    const endpointPath = `${parsedUrl.origin}${parsedUrl.pathname}`;
+
+    try {
+      const targetRes = await fetch(parsedUrl.toString(), {
+        method,
+        signal: AbortSignal.timeout(3000),
+      });
+
+      if (targetRes.status < 400) {
+        res.json({ reachable: true, statusCode: targetRes.status, errorLog: null });
+        return;
+      }
+
+      const result = await upsertErrorIncident({
+        endpoint: endpointPath,
+        method,
+        statusCode: targetRes.status,
+        message: `HTTP ${targetRes.status} ${targetRes.statusText || "Error"} from ${endpointPath}`,
+        stackTrace: `ProbeError: Target responded with HTTP ${targetRes.status}\n    at probeTarget (${parsedUrl.toString()})`,
+      });
+
+      res.status(201).json({
+        reachable: true,
+        statusCode: targetRes.status,
+        ...result,
+      });
+    } catch (networkError) {
+      const reason = networkError.cause?.code || networkError.message || "Target unreachable";
+      const result = await upsertErrorIncident({
+        endpoint: endpointPath,
+        method,
+        statusCode: 503,
+        message: `Service unreachable (${reason}) at ${endpointPath}`,
+        stackTrace: `ConnectionError: ${reason}\n    at probeTarget (${parsedUrl.toString()})`,
+      });
+
+      res.status(201).json({
+        reachable: false,
+        statusCode: 503,
+        ...result,
+      });
+    }
+  } catch (error) {
+    next(error);
+  }
+}
+

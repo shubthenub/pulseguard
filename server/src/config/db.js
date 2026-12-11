@@ -3,20 +3,15 @@ import bcrypt from "bcryptjs";
 import User from "../models/User.js";
 
 /**
- * Seeds the two demo accounts (Team Lead and Developer) if the users collection is empty.
- * This allows immediate 1-click demo login on a fresh database.
+ * Seeds the demo accounts (Team Lead and Developers) if they do not yet exist.
+ * This allows immediate 1-click demo login and multi-developer assignment.
  *
  * @returns {Promise<void>}
  */
 async function seedDemoUsers() {
-  const existingCount = await User.countDocuments();
-  if (existingCount > 0) {
-    return;
-  }
-
   const passwordHash = await bcrypt.hash("demo123", 10);
 
-  await User.insertMany([
+  const demoUsers = [
     {
       name: "Team Lead",
       email: "lead@pulseguard.dev",
@@ -29,9 +24,21 @@ async function seedDemoUsers() {
       passwordHash,
       role: "dev",
     },
-  ]);
+    {
+      name: "Aarav",
+      email: "dev2@pulseguard.dev",
+      passwordHash,
+      role: "dev",
+    },
+  ];
 
-  console.log("Seeded demo users: lead@pulseguard.dev and dev@pulseguard.dev");
+  for (const user of demoUsers) {
+    await User.updateOne(
+      { email: user.email },
+      { $setOnInsert: user },
+      { upsert: true }
+    );
+  }
 }
 
 /**

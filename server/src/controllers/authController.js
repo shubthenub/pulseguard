@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import ErrorLog from "../models/ErrorLog.js";
 import User from "../models/User.js";
 
 /**
@@ -50,7 +51,8 @@ export async function login(req, res, next) {
 }
 
 /**
- * Lists developer accounts so Team Leads can select an assignee in the UI.
+ * Lists developer accounts along with each developer's active (unresolved) incident count
+ * so Team Leads can balance workload when assigning issues.
  *
  * @param {import("express").Request} req
  * @param {import("express").Response} res
@@ -59,12 +61,25 @@ export async function login(req, res, next) {
  */
 export async function listDevelopers(req, res, next) {
   try {
-    const developers = await User.find({ role: "dev" })
-      .select("name email role")
-      .sort({ name: 1 })
-      .lean();
+    const [developers, activeCounts] = await Promise.all([
+      User.find({ role: "dev" }).select("name email role").sort({ name: 1 }).lean(),
+      ErrorLog.aggregate([
+        { $match: { status: { $ne: "resolved" }, assignedTo: { $ne: null } } },
+        { $group: { _id: "$assignedTo", count: { $sum: 1 } } },
+      ]),
+    ]);
 
-    res.json({ items: developers });
+    const countByDevId = new Map();
+    for (const entry of activeCounts) {
+      countByDevId.set(entry._id.toString(), entry.count);
+    }
+
+    const items = developers.map((dev) => ({
+      ...dev,
+      activeCount: countByDevId.get(dev._id.toString()) || 0,
+    }));
+
+    res.json({ items });
   } catch (error) {
     next(error);
   }

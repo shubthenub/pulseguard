@@ -4,6 +4,7 @@ import {
   getErrorStats,
   ingestError,
   listErrors,
+  probeTarget,
   resolveError,
   simulateErrors,
 } from "../controllers/errorController.js";
@@ -21,6 +22,11 @@ router.get("/stats", verifyToken, getErrorStats);
  * POST /api/errors/simulate - Trigger preset 500, 429, or 401 faults.
  */
 router.post("/simulate", simulateErrors);
+
+/**
+ * POST /api/errors/probe - Probe an external backend URL and ingest 4xx/5xx/offline faults.
+ */
+router.post("/probe", verifyToken, requireBodyFields(["url"]), probeTarget);
 
 /**
  * GET /api/errors - Paginated, filtered list of grouped error incidents.
