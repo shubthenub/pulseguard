@@ -6,11 +6,20 @@ API Fault Triage, Assignment & Regression Monitor.
 
 ## Overview
 
-- *To be filled in as backend and frontend modules are implemented.*
+PulseGuard is a minimal MERN application for capturing API faults, deduplicating recurring errors, assigning incidents to developers, enforcing test proof on resolution, and detecting regressions when resolved faults reappear.
 
 ## Problem & Workflow
 
-- *To be documented: fault ingestion, signature deduplication, role-based assignment, mandatory test proof on resolution, and regression reopening.*
+1. **Authentication (`/api/auth/login`):** Two demo accounts are seeded automatically on server startup:
+   - Team Lead: `lead@pulseguard.dev` / `demo123` (`role: "lead"`)
+   - Developer: `dev@pulseguard.dev` / `demo123` (`role: "dev"`, `name: "Shashank"`)
+2. **Error Ingestion & Deduplication (`POST /api/errors`):** Incoming faults are matched by `endpoint + statusCode + errorSignature` (first line of `stackTrace` or `message`).
+   - New errors are created as `open` with `occurrenceCount: 1`.
+   - Matching `open` or `investigating` errors increment `occurrenceCount` and update `lastSeenAt`.
+   - Matching `resolved` errors reopen as `open` with `isRegression: true`.
+3. **Role-Based Triage (`PATCH /api/errors/:id/assign`):** Only a Team Lead can assign an `open` incident to a developer, transitioning it to `investigating`.
+4. **Mandatory Test Proof (`PATCH /api/errors/:id/resolve`):** Resolving an incident requires both `testCaseRef` and `resolutionNote` (returns HTTP `400` otherwise).
+5. **Redis KPI Caching (`GET /api/errors/stats`):** Caches `openCount`, `investigatingCount`, `critical5xxCount`, and `regressionCount` under `pulseguard:stats` (10s TTL) and invalidates on any write. Falls back to MongoDB if Redis is unavailable.
 
 ## Tech Stack
 
@@ -32,11 +41,34 @@ docker compose up -d
 
 ## Running Backend & Frontend
 
-- *Setup commands and environment variable instructions will be finalized after Phase 2 and Phase 3.*
+### Backend (`server/`)
+
+```bash
+cd server
+cp .env.example .env
+npm install
+npm run dev
+```
+
+The backend listens on `http://localhost:5000` by default.
+
+### Frontend (`client/`)
+
+- *Frontend setup instructions will be added in Phase 3.*
 
 ## API Reference
 
-- *Endpoints will be documented here once the backend routes are implemented.*
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/health` | Public | Health check |
+| `POST` | `/api/auth/login` | Public | Sign in and receive JWT (`{ email, password }`) |
+| `GET` | `/api/auth/developers` | JWT | List developer accounts for assignment |
+| `POST` | `/api/errors` | Public | Ingest error (`endpoint`, `statusCode`, `message`, optional `method`, `stackTrace`) |
+| `POST` | `/api/errors/simulate` | Public | Trigger preset faults (`preset`: `"500"`, `"429"`, `"401"`, or `"all"`) |
+| `GET` | `/api/errors` | JWT | Paginated list (`status`, `category`, `search`, `page`, `limit`) |
+| `GET` | `/api/errors/stats` | JWT | KPI counts (Redis-cached 10s TTL) |
+| `PATCH` | `/api/errors/:id/assign` | JWT (`lead`) | Assign open incident (`assignedTo`) |
+| `PATCH` | `/api/errors/:id/resolve` | JWT | Resolve incident (`testCaseRef`, `resolutionNote`) |
 
 ## Known Limitations
 

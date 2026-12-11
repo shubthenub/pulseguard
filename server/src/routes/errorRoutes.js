@@ -1,0 +1,57 @@
+import { Router } from "express";
+import {
+  assignError,
+  getErrorStats,
+  ingestError,
+  listErrors,
+  resolveError,
+  simulateErrors,
+} from "../controllers/errorController.js";
+import { requireRole, verifyToken } from "../middleware/auth.js";
+import { requireBodyFields } from "../middleware/validateRequest.js";
+
+const router = Router();
+
+/**
+ * GET /api/errors/stats - Cached summary counts for KPI cards.
+ */
+router.get("/stats", verifyToken, getErrorStats);
+
+/**
+ * POST /api/errors/simulate - Trigger preset 500, 429, or 401 faults.
+ */
+router.post("/simulate", simulateErrors);
+
+/**
+ * GET /api/errors - Paginated, filtered list of grouped error incidents.
+ */
+router.get("/", verifyToken, listErrors);
+
+/**
+ * POST /api/errors - Ingest an API error with deduplication and regression reopening.
+ */
+router.post("/", requireBodyFields(["endpoint", "statusCode", "message"]), ingestError);
+
+/**
+ * PATCH /api/errors/:id/assign - Lead-only assignment of an open incident to a developer.
+ */
+router.patch(
+  "/:id/assign",
+  verifyToken,
+  requireRole("lead"),
+  requireBodyFields(["assignedTo"]),
+  assignError
+);
+
+/**
+ * PATCH /api/errors/:id/resolve - Resolve an incident with mandatory test proof and note.
+ */
+router.patch(
+  "/:id/resolve",
+  verifyToken,
+  requireBodyFields(["testCaseRef", "resolutionNote"]),
+  resolveError
+);
+
+export default router;
+
