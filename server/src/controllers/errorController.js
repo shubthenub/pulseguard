@@ -54,7 +54,7 @@ function buildErrorSignature(message, stackTrace) {
 
 /**
  * Upserts an incoming error log by (endpoint, statusCode, errorSignature).
- * Increments occurrenceCount on active incidents and reopens resolved ones as regressions.
+ * Uses atomic $inc updates and handles E11000 races during concurrent bursts.
  *
  * @param {object} input
  * @returns {Promise<{ errorLog: object, outcome: string }>}
@@ -67,48 +67,62 @@ async function upsertErrorIncident(input) {
   const stackTrace = input.stackTrace ? String(input.stackTrace) : "";
   const errorSignature = buildErrorSignature(message, stackTrace);
   const now = new Date();
+  const filter = { endpoint, statusCode, errorSignature };
 
-  const existing = await ErrorLog.findOne({
-    endpoint,
-    statusCode,
-    errorSignature,
-  });
+  let existing = await ErrorLog.findOne(filter).select("_id status");
 
   if (!existing) {
-    const created = await ErrorLog.create({
-      endpoint,
-      method,
-      statusCode,
-      message,
-      stackTrace,
-      errorSignature,
-      status: "open",
-      occurrenceCount: 1,
-      isRegression: false,
-      lastSeenAt: now,
-    });
-    await invalidateStatsCache();
-    return { errorLog: created, outcome: "created" };
+    try {
+      const created = await ErrorLog.create({
+        endpoint,
+        method,
+        statusCode,
+        message,
+        stackTrace,
+        errorSignature,
+        status: "open",
+        occurrenceCount: 1,
+        isRegression: false,
+        lastSeenAt: now,
+      });
+      await invalidateStatsCache();
+      return { errorLog: created, outcome: "created" };
+    } catch (error) {
+      // Another concurrent request created this signature first; fall through to atomic increment.
+      if (error.code !== 11000) {
+        throw error;
+      }
+      existing = await ErrorLog.findOne(filter).select("_id status");
+    }
   }
 
-  existing.occurrenceCount += 1;
-  existing.lastSeenAt = now;
-  existing.message = message;
+  const updateFields = {
+    lastSeenAt: now,
+    message,
+  };
   if (stackTrace) {
-    existing.stackTrace = stackTrace;
+    updateFields.stackTrace = stackTrace;
   }
 
   let outcome = "incremented";
   if (existing.status === "resolved") {
-    existing.status = "open";
-    existing.isRegression = true;
-    existing.resolvedAt = null;
+    updateFields.status = "open";
+    updateFields.isRegression = true;
+    updateFields.resolvedAt = null;
     outcome = "reopened_regression";
   }
 
-  await existing.save();
+  const updated = await ErrorLog.findByIdAndUpdate(
+    existing._id,
+    {
+      $set: updateFields,
+      $inc: { occurrenceCount: 1 },
+    },
+    { new: true }
+  );
+
   await invalidateStatsCache();
-  return { errorLog: existing, outcome };
+  return { errorLog: updated, outcome };
 }
 
 /**

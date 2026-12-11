@@ -50,6 +50,13 @@ npm install
 npm run dev
 ```
 
+Run backend workflow tests (requires MongoDB and Redis running via Docker):
+
+```bash
+cd server
+npm test
+```
+
 The backend listens on `http://localhost:5000` by default.
 
 ### Frontend (`client/`)
@@ -72,7 +79,13 @@ The backend listens on `http://localhost:5000` by default.
 
 ## Known Limitations
 
-- *To be updated after end-to-end verification.*
+- **Lightweight Request Validation vs. DTOs:** Request bodies are validated with a minimal `requireBodyFields` middleware and Mongoose schema constraints rather than formal DTO classes or Zod/Joi schemas to keep the codebase flat and dependency-light.
+- **Public Ingestion Endpoint:** `POST /api/errors` and `POST /api/errors/simulate` are intentionally unauthenticated for local demo/testing; production deployments should require an API key or service token.
+- **In-Memory Demo Credentials:** The two demo accounts (`lead@pulseguard.dev` and `dev@pulseguard.dev`) use a fixed demo password (`demo123`) and have no self-service signup flow.
+
+## Bugs Found & Fixed During Testing
+
+- **Concurrent Burst Race (`E11000` & Lost Increments):** Firing 5 simultaneous `POST /api/errors` requests for a new `(endpoint, statusCode, errorSignature)` caused 4 requests to fail with HTTP `500` (`E11000` duplicate key on the unique compound index) and risked lost `occurrenceCount` updates. Fixed in `server/src/controllers/errorController.js` (`upsertErrorIncident`) by catching `E11000` and performing an atomic `findByIdAndUpdate` with `$inc: { occurrenceCount: 1 }`.
 
 ## Code0 VS Code Extension Tasks
 
