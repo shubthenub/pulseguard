@@ -167,6 +167,26 @@ The suite is integration-oriented. It does not replace browser/E2E tests for the
 - **Unassigned Incident Resolution:** Developers could previously resolve an `open` unassigned incident. Fixed in `server/src/controllers/errorController.js` (`resolveError`) and `client/src/components/IncidentTable.jsx` by requiring `status === "investigating"` and matching `assignedTo` (or project `lead` role).
 - **Offline Target (`ECONNREFUSED`) Not Logged:** When a monitored `serviceUrl` (e.g. `http://localhost:4000`) is offline, its Express webhook middleware cannot execute to `POST /api/errors`. Fixed by adding `checkProjectHealth` and `startProjectMonitor` in `server/src/controllers/projectController.js` (started in `server/src/index.js`), which probes active `isMonitoring: true` projects immediately on toggle and every 10s, publishing `503 ECONNREFUSED` / `4xx` / `5xx` faults via Redis Pub/Sub + SSE.
 
+## Screenshots
+
+### 1. Code0 Repository Graph Visualization
+![Code0 Repository Graph](docs/screenshots/01-code0-graph.jpg)
+
+### 2. Login (Team Lead / Developer)
+![Login Page](docs/screenshots/02-login.png)
+
+### 3. Team Lead Dashboard
+![Lead Dashboard](docs/screenshots/03-lead-dashboard.jpg)
+
+### 4. Lead Assigning Incident to Project Developer
+![Lead Assigning Issue](docs/screenshots/04-lead-assign.jpg)
+
+### 5. Developer Dashboard (Assigned Incident)
+![Developer Dashboard](docs/screenshots/05-dev-dashboard.jpg)
+
+### 6. Developer Resolving Incident with Test Proof
+![Developer Resolving Issue](docs/screenshots/06-dev-resolve.jpg)
+
 ## Code0 VS Code Extension Tasks
 
 
