@@ -62,6 +62,19 @@ npm test
 
 The backend listens on `http://localhost:5000` by default.
 
+### Seeded Demo Accounts
+
+All seeded accounts share the password `demo123`:
+
+| Role | Name | Email | Password |
+| :--- | :--- | :--- | :--- |
+| Team Lead | Lead One | `lead1@pulseguard.dev` | `demo123` |
+| Team Lead | Lead Two | `lead2@pulseguard.dev` | `demo123` |
+| Developer | Shashank | `dev1@pulseguard.dev` | `demo123` |
+| Developer | Aarav | `dev2@pulseguard.dev` | `demo123` |
+| Developer | Priya | `dev3@pulseguard.dev` | `demo123` |
+| Developer | Rohan | `dev4@pulseguard.dev` | `demo123` |
+
 ### Frontend (`client/`)
 
 ```bash
@@ -94,6 +107,7 @@ The frontend runs on `http://localhost:5173`.
 | `GET` | `/api/errors/stats` | JWT | Project KPI counts queried from MongoDB (`projectId`) |
 | `GET` | `/api/errors/stream` | JWT (query `token`) | Real-time SSE stream for `projectId` backed by Redis Pub/Sub |
 | `PATCH` | `/api/errors/:id/assign` | JWT (`lead`) | Assign open incident to a project member (`assignedTo`) |
+| `PATCH` | `/api/errors/:id/unassign` | JWT (`lead`) | Unassign investigating incident and return it to `open` |
 | `PATCH` | `/api/errors/:id/resolve` | JWT | Resolve assigned incident (`testCaseRef`, `resolutionNote`) |
 
 ### Connecting Your Customer API (Drop-in Express Middleware)
@@ -141,34 +155,22 @@ Now call `http://localhost:4000/any-route` directly in Postman: while **Live Mon
 
 ## Code0 VS Code Extension Tasks
 
-Structured log for 5 Code0 VS Code Extension tasks:
+Open this repository in **VS Code** with the **Code0 by Frigga Labs** extension, open the Code0 chat/agent panel, and execute these 3 feature tasks (recording each outcome below):
 
-### Task 1: [Title]
-- **Goal:**
-- **Prompt / Action:**
+### Task 1: Delete Resolved Incidents
+- **Goal:** Allow a Team Lead to delete resolved incidents from a project (`DELETE /api/errors/:id`) and add a Trash button on resolved rows in `IncidentTable.jsx`.
+- **Prompt / Action:** *"Add a Lead-only `DELETE /api/errors/:id` endpoint in `errorController.js` and `errorRoutes.js` that verifies project ownership and deletes a resolved incident, and add a Delete button on resolved rows in `IncidentTable.jsx`."*
 - **Files Touched:**
 - **Outcome / Verification:**
 
-### Task 2: [Title]
-- **Goal:**
-- **Prompt / Action:**
+### Task 2: Export Project Incidents as CSV
+- **Goal:** Add an **Export CSV** button in `IncidentTable.jsx` to download the currently filtered incidents (`endpoint`, `method`, `statusCode`, `occurrenceCount`, `status`, `assignee`, `testCaseRef`, `lastSeenAt`).
+- **Prompt / Action:** *"Add an Export CSV button to the filter toolbar in `client/src/components/IncidentTable.jsx` that downloads the visible `items` as a `.csv` file."*
 - **Files Touched:**
 - **Outcome / Verification:**
 
-### Task 3: [Title]
-- **Goal:**
-- **Prompt / Action:**
-- **Files Touched:**
-- **Outcome / Verification:**
-
-### Task 4: [Title]
-- **Goal:**
-- **Prompt / Action:**
-- **Files Touched:**
-- **Outcome / Verification:**
-
-### Task 5: [Title]
-- **Goal:**
-- **Prompt / Action:**
+### Task 3: Remove Developer from Project
+- **Goal:** Allow a Team Lead to remove a developer from a project (`DELETE /api/projects/:id/members/:userId`) and display removable member chips in `ProjectBar.jsx`.
+- **Prompt / Action:** *"Add `DELETE /api/projects/:id/members/:userId` in `projectController.js` and `projectRoutes.js`, and render member pills with a remove button in `ProjectBar.jsx` for the Lead."*
 - **Files Touched:**
 - **Outcome / Verification:**

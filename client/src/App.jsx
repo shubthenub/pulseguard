@@ -51,6 +51,7 @@ export default function App() {
   const [resolveError, setResolveError] = useState("");
   const [detailTarget, setDetailTarget] = useState(null);
   const [assigningId, setAssigningId] = useState(null);
+  const [unassigningId, setUnassigningId] = useState(null);
   const [isStreamConnected, setIsStreamConnected] = useState(false);
 
   const token = localStorage.getItem("pulseguard_token");
@@ -221,6 +222,19 @@ export default function App() {
     },
   });
 
+  const unassignMutation = useMutation({
+    mutationFn: async (incidentId) => {
+      setUnassigningId(incidentId);
+      await apiClient.patch(`/errors/${incidentId}/unassign`);
+    },
+    onSuccess: () => {
+      invalidateProjectData();
+    },
+    onSettled: () => {
+      setUnassigningId(null);
+    },
+  });
+
   const resolveMutation = useMutation({
     mutationFn: async ({ id, testCaseRef, resolutionNote }) => {
       await apiClient.patch(`/errors/${id}/resolve`, {
@@ -336,6 +350,8 @@ export default function App() {
                 assignMutation.mutate({ incidentId, developerId })
               }
               assigningId={assigningId}
+              onUnassign={(incidentId) => unassignMutation.mutate(incidentId)}
+              unassigningId={unassigningId}
               onOpenResolve={(incident) => {
                 setResolveError("");
                 setResolveTarget(incident);

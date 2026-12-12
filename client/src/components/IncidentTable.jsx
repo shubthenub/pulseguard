@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Search,
   UserPlus,
+  UserMinus,
   CheckCircle2,
 } from "lucide-react";
 
@@ -62,6 +63,8 @@ function getStatusBadgeClass(status) {
  * @param {Array<{ _id: string, name: string }>} props.developers
  * @param {(incidentId: string, developerId: string) => void} props.onAssign
  * @param {string | null} props.assigningId
+ * @param {(incidentId: string) => void} props.onUnassign
+ * @param {string | null} props.unassigningId
  * @param {(incident: object) => void} props.onOpenResolve
  * @param {(incident: object) => void} props.onOpenDetail
  * @returns {JSX.Element}
@@ -79,6 +82,8 @@ export default function IncidentTable({
   developers,
   onAssign,
   assigningId,
+  onUnassign,
+  unassigningId,
   onOpenResolve,
   onOpenDetail,
 }) {
@@ -186,6 +191,7 @@ export default function IncidentTable({
                   ? "bg-red-50 text-red-700 border-red-200"
                   : "bg-amber-50 text-amber-700 border-amber-200";
                 const isAssigning = assigningId === incident._id;
+                const isUnassigning = unassigningId === incident._id;
 
                 return (
                   <tr
@@ -287,8 +293,24 @@ export default function IncidentTable({
                           </>
                         )}
 
+                        {isLead && incident.status === "investigating" && (
+                          <button
+                            type="button"
+                            disabled={isUnassigning}
+                            onClick={() => onUnassign(incident._id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-[#EAEAEA] bg-white hover:bg-[#F5F5F5] text-[#444444] transition-colors disabled:opacity-50"
+                          >
+                            {isUnassigning ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <UserMinus className="w-3 h-3" />
+                            )}
+                            Unassign
+                          </button>
+                        )}
+
                         {incident.status === "investigating" &&
-                          (isLead || incident.assignedTo?._id === currentUser.id) && (
+                          incident.assignedTo?._id === currentUser.id && (
                             <button
                               type="button"
                               onClick={() => onOpenResolve(incident)}

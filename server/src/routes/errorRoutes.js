@@ -6,6 +6,7 @@ import {
   listErrors,
   resolveError,
   streamErrors,
+  unassignError,
 } from "../controllers/errorController.js";
 import { requireRole, verifyToken } from "../middleware/auth.js";
 import { requireBodyFields } from "../middleware/validateRequest.js";
@@ -42,6 +43,11 @@ router.patch(
   requireBodyFields(["assignedTo"]),
   assignError
 );
+
+/**
+ * PATCH /api/errors/:id/unassign - Lead-only unassignment returning an incident to open.
+ */
+router.patch("/:id/unassign", verifyToken, requireRole("lead"), unassignError);
 
 /**
  * PATCH /api/errors/:id/resolve - Resolve an assigned incident with mandatory test proof and note.

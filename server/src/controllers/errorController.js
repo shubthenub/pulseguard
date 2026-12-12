@@ -409,6 +409,66 @@ export async function assignError(req, res, next) {
 }
 
 /**
+ * Unassigns an investigating error incident, returning it to "open" status.
+ * Restricted to the Team Lead who owns the project.
+ *
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ * @returns {Promise<void>}
+ */
+export async function unassignError(req, res, next) {
+  try {
+    const { id } = req.params;
+
+    const errorLog = await ErrorLog.findById(id);
+    if (!errorLog) {
+      res.status(404).json({ error: "Error incident not found" });
+      return;
+    }
+
+    const project = await Project.findOne({
+      _id: errorLog.projectId,
+      ownerId: req.user.id,
+    }).select("_id");
+    if (!project) {
+      res.status(403).json({ error: "Only the project owner Lead can unassign this incident" });
+      return;
+    }
+
+    if (errorLog.status !== "investigating") {
+      res.status(400).json({ error: "Only investigating incidents can be unassigned" });
+      return;
+    }
+
+    errorLog.assignedTo = null;
+    errorLog.assignedBy = null;
+    errorLog.status = "open";
+
+    await errorLog.save();
+    await publishErrorEvent(project._id.toString(), {
+      type: "unassigned",
+      id: errorLog._id.toString(),
+    });
+
+    const populated = await ErrorLog.findById(errorLog._id)
+      .populate("assignedTo", "name email role")
+      .populate("assignedBy", "name email role")
+      .lean();
+
+    console.info("Error unassigned", {
+      userId: req.user.id,
+      resourceId: errorLog._id.toString(),
+      action: "unassign",
+    });
+
+    res.json({ errorLog: populated });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * Resolves an assigned ("investigating") error incident after verifying mandatory
  * testCaseRef and resolutionNote proof and project access.
  *
