@@ -1,11 +1,17 @@
 import mongoose from "mongoose";
 
 /**
- * Mongoose schema representing a grouped API fault incident.
- * Incoming errors are deduplicated by endpoint, statusCode, and errorSignature.
+ * Mongoose schema representing a grouped API fault incident belonging to a Project.
+ * Incoming errors are deduplicated by projectId, endpoint, statusCode, and errorSignature.
  */
 const errorLogSchema = new mongoose.Schema(
   {
+    projectId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Project",
+      required: true,
+      index: true,
+    },
     endpoint: {
       type: String,
       required: true,
@@ -83,8 +89,11 @@ const errorLogSchema = new mongoose.Schema(
   }
 );
 
-// Compound index for fast deduplication lookup on ingestion.
-errorLogSchema.index({ endpoint: 1, statusCode: 1, errorSignature: 1 }, { unique: true });
+// Compound index for fast per-project deduplication lookup on ingestion.
+errorLogSchema.index(
+  { projectId: 1, endpoint: 1, statusCode: 1, errorSignature: 1 },
+  { unique: true }
+);
 
 // Index for default list sorting by most recently seen incident.
 errorLogSchema.index({ lastSeenAt: -1 });
@@ -92,4 +101,3 @@ errorLogSchema.index({ lastSeenAt: -1 });
 const ErrorLog = mongoose.model("ErrorLog", errorLogSchema);
 
 export default ErrorLog;
-

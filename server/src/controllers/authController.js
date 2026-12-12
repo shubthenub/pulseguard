@@ -1,5 +1,7 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
+import { findAccessibleProject } from "./projectController.js";
 import ErrorLog from "../models/ErrorLog.js";
 import User from "../models/User.js";
 
@@ -51,8 +53,8 @@ export async function login(req, res, next) {
 }
 
 /**
- * Lists developer accounts along with each developer's active (unresolved) incident count
- * so Team Leads can balance workload when assigning issues.
+ * Lists ONLY the developers added to the specified projectId, along with each
+ * developer's active ("investigating") incident count in that project.
  *
  * @param {import("express").Request} req
  * @param {import("express").Response} res
@@ -61,10 +63,36 @@ export async function login(req, res, next) {
  */
 export async function listDevelopers(req, res, next) {
   try {
+    const projectId = String(req.query.projectId || "").trim();
+    if (!projectId) {
+      res.status(400).json({ error: "projectId query parameter is required" });
+      return;
+    }
+
+    const project = await findAccessibleProject(projectId, req.user.id);
+    if (!project) {
+      res.status(404).json({ error: "Project not found or access denied" });
+      return;
+    }
+
+    if (!project.members || project.members.length === 0) {
+      res.json({ items: [] });
+      return;
+    }
+
     const [developers, activeCounts] = await Promise.all([
-      User.find({ role: "dev" }).select("name email role").sort({ name: 1 }).lean(),
+      User.find({ _id: { $in: project.members }, role: "dev" })
+        .select("name email role")
+        .sort({ name: 1 })
+        .lean(),
       ErrorLog.aggregate([
-        { $match: { status: "investigating", assignedTo: { $ne: null } } },
+        {
+          $match: {
+            projectId: new mongoose.Types.ObjectId(projectId),
+            status: "investigating",
+            assignedTo: { $ne: null },
+          },
+        },
         { $group: { _id: "$assignedTo", count: { $sum: 1 } } },
       ]),
     ]);
@@ -84,4 +112,3 @@ export async function listDevelopers(req, res, next) {
     next(error);
   }
 }
-

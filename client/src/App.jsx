@@ -6,8 +6,8 @@ import IncidentTable from "./components/IncidentTable.jsx";
 import KpiCards from "./components/KpiCards.jsx";
 import LoginBanner from "./components/LoginBanner.jsx";
 import Navbar from "./components/Navbar.jsx";
+import ProjectBar from "./components/ProjectBar.jsx";
 import ResolveModal from "./components/ResolveModal.jsx";
-import SimulatorBar from "./components/SimulatorBar.jsx";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
@@ -29,8 +29,8 @@ function getStoredUser() {
 }
 
 /**
- * Root PulseGuard dashboard application using TanStack Query for client-side caching
- * and Server-Sent Events (backed by Redis Pub/Sub) for real-time updates.
+ * Root PulseGuard multi-tenant dashboard using TanStack Query for client-side caching
+ * and per-project Redis Pub/Sub SSE for real-time updates.
  *
  * @returns {JSX.Element}
  */
@@ -41,6 +41,9 @@ export default function App() {
   const [authError, setAuthError] = useState("");
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [projectActionError, setProjectActionError] = useState("");
+
   const [filters, setFilters] = useState({ status: "", category: "", search: "" });
   const [page, setPage] = useState(1);
 
@@ -48,26 +51,43 @@ export default function App() {
   const [resolveError, setResolveError] = useState("");
   const [detailTarget, setDetailTarget] = useState(null);
   const [assigningId, setAssigningId] = useState(null);
-  const [lastProbeResult, setLastProbeResult] = useState(null);
   const [isStreamConnected, setIsStreamConnected] = useState(false);
 
   const token = localStorage.getItem("pulseguard_token");
   const isAuthenticated = Boolean(user && token);
 
-  function invalidateDashboard() {
-    queryClient.invalidateQueries({ queryKey: ["stats"] });
-    queryClient.invalidateQueries({ queryKey: ["errors"] });
-    queryClient.invalidateQueries({ queryKey: ["developers"] });
+  const projectsQuery = useQuery({
+    queryKey: ["projects"],
+    queryFn: async () => {
+      const response = await apiClient.get("/projects");
+      return response.data.items;
+    },
+    enabled: isAuthenticated,
+  });
+
+  const projects = projectsQuery.data || [];
+  const selectedProject =
+    projects.find((project) => project._id === selectedProjectId) ||
+    projects[0] ||
+    null;
+  const activeProjectId = selectedProject?._id || "";
+
+  function invalidateProjectData() {
+    queryClient.invalidateQueries({ queryKey: ["stats", activeProjectId] });
+    queryClient.invalidateQueries({ queryKey: ["errors", activeProjectId] });
+    queryClient.invalidateQueries({ queryKey: ["developers", activeProjectId] });
   }
 
-  // Subscribe to Redis Pub/Sub events via SSE so Postman/external faults appear immediately.
+  // Subscribe to per-project Redis Pub/Sub events via SSE so incoming faults update immediately.
   useEffect(() => {
-    if (!isAuthenticated || !token) {
+    if (!isAuthenticated || !token || !activeProjectId) {
       setIsStreamConnected(false);
       return undefined;
     }
 
-    const streamUrl = `${API_BASE_URL}/errors/stream?token=${encodeURIComponent(token)}`;
+    const streamUrl = `${API_BASE_URL}/errors/stream?projectId=${encodeURIComponent(
+      activeProjectId
+    )}&token=${encodeURIComponent(token)}`;
     const eventSource = new EventSource(streamUrl);
 
     eventSource.onmessage = (event) => {
@@ -77,7 +97,7 @@ export default function App() {
           setIsStreamConnected(true);
           return;
         }
-        invalidateDashboard();
+        invalidateProjectData();
       } catch {
         // Ignore malformed SSE frames.
       }
@@ -91,22 +111,25 @@ export default function App() {
       setIsStreamConnected(false);
       eventSource.close();
     };
-  }, [isAuthenticated, token]);
+  }, [isAuthenticated, token, activeProjectId]);
 
   const statsQuery = useQuery({
-    queryKey: ["stats"],
+    queryKey: ["stats", activeProjectId],
     queryFn: async () => {
-      const response = await apiClient.get("/errors/stats");
+      const response = await apiClient.get("/errors/stats", {
+        params: { projectId: activeProjectId },
+      });
       return response.data;
     },
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && Boolean(activeProjectId),
   });
 
   const errorsQuery = useQuery({
-    queryKey: ["errors", filters, page],
+    queryKey: ["errors", activeProjectId, filters, page],
     queryFn: async () => {
       const response = await apiClient.get("/errors", {
         params: {
+          projectId: activeProjectId,
           status: filters.status || undefined,
           category: filters.category || undefined,
           search: filters.search || undefined,
@@ -116,29 +139,70 @@ export default function App() {
       });
       return response.data;
     },
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && Boolean(activeProjectId),
   });
 
   const developersQuery = useQuery({
-    queryKey: ["developers"],
+    queryKey: ["developers", activeProjectId],
     queryFn: async () => {
-      const response = await apiClient.get("/auth/developers");
+      const response = await apiClient.get("/auth/developers", {
+        params: { projectId: activeProjectId },
+      });
       return response.data.items;
     },
-    enabled: isAuthenticated && user?.role === "lead",
-    staleTime: 5 * 60_000,
+    enabled: isAuthenticated && user?.role === "lead" && Boolean(activeProjectId),
   });
 
-  const probeMutation = useMutation({
-    mutationFn: async (url) => {
-      const response = await apiClient.post("/errors/probe", { url });
-      return response.data;
+  const createProjectMutation = useMutation({
+    mutationFn: async (payload) => {
+      setProjectActionError("");
+      const response = await apiClient.post("/projects", payload);
+      return response.data.project;
     },
-    onSuccess: (data) => {
-      setLastProbeResult(data);
-      if (data.errorLog) {
-        invalidateDashboard();
-      }
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      setSelectedProjectId(created._id);
+      setPage(1);
+    },
+    onError: (error) => {
+      setProjectActionError(
+        error.response?.data?.error || "Failed to create project"
+      );
+    },
+  });
+
+  const addMemberMutation = useMutation({
+    mutationFn: async ({ projectId, email }) => {
+      setProjectActionError("");
+      const response = await apiClient.post(`/projects/${projectId}/members`, {
+        email,
+      });
+      return response.data.project;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["developers", activeProjectId] });
+    },
+    onError: (error) => {
+      setProjectActionError(
+        error.response?.data?.error || "Failed to add developer"
+      );
+    },
+  });
+
+  const toggleMonitoringMutation = useMutation({
+    mutationFn: async (projectId) => {
+      setProjectActionError("");
+      const response = await apiClient.patch(`/projects/${projectId}/toggle`);
+      return response.data.project;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+    },
+    onError: (error) => {
+      setProjectActionError(
+        error.response?.data?.error || "Failed to toggle monitoring"
+      );
     },
   });
 
@@ -150,7 +214,7 @@ export default function App() {
       });
     },
     onSuccess: () => {
-      invalidateDashboard();
+      invalidateProjectData();
     },
     onSettled: () => {
       setAssigningId(null);
@@ -167,7 +231,7 @@ export default function App() {
     onSuccess: () => {
       setResolveTarget(null);
       setResolveError("");
-      invalidateDashboard();
+      invalidateProjectData();
     },
     onError: (error) => {
       setResolveError(
@@ -184,6 +248,8 @@ export default function App() {
       localStorage.setItem("pulseguard_token", response.data.token);
       localStorage.setItem("pulseguard_user", JSON.stringify(response.data.user));
       setUser(response.data.user);
+      setSelectedProjectId("");
+      setProjectActionError("");
       queryClient.clear();
     } catch (error) {
       setAuthError(error.response?.data?.error || "Login failed");
@@ -196,6 +262,8 @@ export default function App() {
     localStorage.removeItem("pulseguard_token");
     localStorage.removeItem("pulseguard_user");
     setUser(null);
+    setSelectedProjectId("");
+    setProjectActionError("");
     queryClient.clear();
   }
 
@@ -214,41 +282,68 @@ export default function App() {
     );
   }
 
+  const isLead = user.role === "lead";
+
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-[#171717]">
       <Navbar user={user} onLogout={handleLogout} />
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-        <KpiCards stats={statsQuery.data} isLoading={statsQuery.isLoading} />
-
-        <SimulatorBar
-          onProbe={(url) => probeMutation.mutate(url)}
-          isProbing={probeMutation.isPending}
-          lastProbeResult={lastProbeResult}
-          isStreamConnected={isStreamConnected}
-        />
-
-        <IncidentTable
-          items={errorsQuery.data?.items || []}
-          total={errorsQuery.data?.total || 0}
-          page={errorsQuery.data?.page || page}
-          totalPages={errorsQuery.data?.totalPages || 1}
-          isLoading={errorsQuery.isLoading}
-          filters={filters}
-          onFilterChange={handleFilterChange}
-          onPageChange={setPage}
-          currentUser={user}
-          developers={developersQuery.data || []}
-          onAssign={(incidentId, developerId) =>
-            assignMutation.mutate({ incidentId, developerId })
-          }
-          assigningId={assigningId}
-          onOpenResolve={(incident) => {
-            setResolveError("");
-            setResolveTarget(incident);
+        <ProjectBar
+          projects={projects}
+          selectedProject={selectedProject}
+          onSelectProject={(id) => {
+            setSelectedProjectId(id);
+            setProjectActionError("");
+            setPage(1);
           }}
-          onOpenDetail={(incident) => setDetailTarget(incident)}
+          isLead={isLead}
+          onCreateProject={(payload) => createProjectMutation.mutateAsync(payload)}
+          isCreatingProject={createProjectMutation.isPending}
+          onAddMember={(payload) => addMemberMutation.mutateAsync(payload)}
+          isAddingMember={addMemberMutation.isPending}
+          onToggleMonitoring={(id) => toggleMonitoringMutation.mutate(id)}
+          isTogglingMonitoring={toggleMonitoringMutation.isPending}
+          isStreamConnected={isStreamConnected}
+          actionError={projectActionError}
         />
+
+        {!activeProjectId && !projectsQuery.isLoading ? (
+          <div className="bg-white border border-[#EAEAEA] rounded-lg p-10 text-center text-xs text-[#666666]">
+            {isLead
+              ? 'No projects yet. Click "New Project" above to register your backend service and start Live Monitor.'
+              : "You have not been added to any project yet. Ask your Team Lead to add your email to a project."}
+          </div>
+        ) : (
+          <>
+            <KpiCards
+              stats={statsQuery.data}
+              isLoading={projectsQuery.isLoading || statsQuery.isLoading}
+            />
+
+            <IncidentTable
+              items={errorsQuery.data?.items || []}
+              total={errorsQuery.data?.total || 0}
+              page={errorsQuery.data?.page || page}
+              totalPages={errorsQuery.data?.totalPages || 1}
+              isLoading={projectsQuery.isLoading || errorsQuery.isLoading}
+              filters={filters}
+              onFilterChange={handleFilterChange}
+              onPageChange={setPage}
+              currentUser={user}
+              developers={developersQuery.data || []}
+              onAssign={(incidentId, developerId) =>
+                assignMutation.mutate({ incidentId, developerId })
+              }
+              assigningId={assigningId}
+              onOpenResolve={(incident) => {
+                setResolveError("");
+                setResolveTarget(incident);
+              }}
+              onOpenDetail={(incident) => setDetailTarget(incident)}
+            />
+          </>
+        )}
       </main>
 
       {resolveTarget && (

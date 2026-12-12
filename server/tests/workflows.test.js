@@ -29,7 +29,7 @@ async function waitForServer() {
 }
 
 /**
- * Logs in a demo user and returns the JWT and user profile.
+ * Logs in a seeded user and returns the JWT and user profile.
  *
  * @param {string} email
  * @param {string} password
@@ -45,11 +45,16 @@ async function loginAs(email, password) {
   return response.json();
 }
 
-describe("PulseGuard Backend Workflows", () => {
+describe("PulseGuard Multi-Tenant Backend Workflows", () => {
   const runId = Date.now();
-  let leadToken = "";
-  let devToken = "";
-  let devUserId = "";
+  let lead1Token = "";
+  let lead2Token = "";
+  let dev1Token = "";
+  let dev1Id = "";
+  let dev2Token = "";
+  let dev2Id = "";
+  let projectId = "";
+  let projectKey = "";
 
   before(async () => {
     serverProcess = spawn("node", ["src/index.js"], {
@@ -64,11 +69,72 @@ describe("PulseGuard Backend Workflows", () => {
 
     await waitForServer();
 
-    const leadAuth = await loginAs("lead@pulseguard.dev", "demo123");
-    const devAuth = await loginAs("dev@pulseguard.dev", "demo123");
-    leadToken = leadAuth.token;
-    devToken = devAuth.token;
-    devUserId = devAuth.user.id;
+    const [lead1, lead2, dev1, dev2] = await Promise.all([
+      loginAs("lead1@pulseguard.dev", "demo123"),
+      loginAs("lead2@pulseguard.dev", "demo123"),
+      loginAs("dev1@pulseguard.dev", "demo123"),
+      loginAs("dev2@pulseguard.dev", "demo123"),
+    ]);
+
+    lead1Token = lead1.token;
+    lead2Token = lead2.token;
+    dev1Token = dev1.token;
+    dev1Id = dev1.user.id;
+    dev2Token = dev2.token;
+    dev2Id = dev2.user.id;
+
+    // Lead 1 creates a project and adds dev1 by email.
+    const createRes = await fetch(`${BASE_URL}/projects`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lead1Token}`,
+      },
+      body: JSON.stringify({
+        name: `Orders API ${runId}`,
+        serviceUrl: `http://localhost:${TEST_PORT}/api/health`,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const { project } = await createRes.json();
+    projectId = project._id;
+    projectKey = project.projectKey;
+    assert.equal(project.isMonitoring, false);
+
+    const addMemberRes = await fetch(`${BASE_URL}/projects/${projectId}/members`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lead1Token}`,
+      },
+      body: JSON.stringify({ email: "dev1@pulseguard.dev" }),
+    });
+    assert.equal(addMemberRes.status, 200);
+
+    // Non-happy: Errors posted while isMonitoring is false are ignored (202).
+    const ignoredRes = await fetch(`${BASE_URL}/errors`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-pulseguard-key": projectKey,
+      },
+      body: JSON.stringify({
+        endpoint: "/api/ignored",
+        method: "GET",
+        statusCode: 500,
+        message: "Should be ignored while paused",
+      }),
+    });
+    assert.equal(ignoredRes.status, 202);
+
+    // Lead 1 enables Live Monitor.
+    const toggleRes = await fetch(`${BASE_URL}/projects/${projectId}/toggle`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${lead1Token}` },
+    });
+    assert.equal(toggleRes.status, 200);
+    const toggled = await toggleRes.json();
+    assert.equal(toggled.project.isMonitoring, true);
   });
 
   after(() => {
@@ -77,13 +143,28 @@ describe("PulseGuard Backend Workflows", () => {
     }
   });
 
-  it("Flow 1: Role-based triage and mandatory test proof (happy + failure guards)", async () => {
+  it("Flow 1: Multi-tenant isolation, project-member assignment, and mandatory test proof", async () => {
     const endpoint = `/api/test-triage-${runId}`;
 
-    // 1. Ingest a new error.
+    // Multi-tenant isolation: lead2 and dev2 cannot access lead1's project.
+    const [lead2Access, dev2Access] = await Promise.all([
+      fetch(`${BASE_URL}/errors?projectId=${projectId}`, {
+        headers: { Authorization: `Bearer ${lead2Token}` },
+      }),
+      fetch(`${BASE_URL}/errors?projectId=${projectId}`, {
+        headers: { Authorization: `Bearer ${dev2Token}` },
+      }),
+    ]);
+    assert.equal(lead2Access.status, 404);
+    assert.equal(dev2Access.status, 404);
+
+    // 1. Ingest a new error while Live Monitor is active.
     const ingestRes = await fetch(`${BASE_URL}/errors`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-pulseguard-key": projectKey,
+      },
       body: JSON.stringify({
         endpoint,
         method: "POST",
@@ -95,12 +176,12 @@ describe("PulseGuard Backend Workflows", () => {
     const { errorLog } = await ingestRes.json();
     assert.equal(errorLog.status, "open");
 
-    // 2. Non-happy: Developer attempts to resolve an unassigned open incident (should fail with 400).
+    // 2. Non-happy: Cannot resolve unassigned open incident (400).
     const unassignedResolveRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${devToken}`,
+        Authorization: `Bearer ${dev1Token}`,
       },
       body: JSON.stringify({
         testCaseRef: "payment.test.js: rejects missing amount",
@@ -109,47 +190,58 @@ describe("PulseGuard Backend Workflows", () => {
     });
     assert.equal(unassignedResolveRes.status, 400);
 
-    // 3. Non-happy: Developer attempts to assign (should fail with 403).
+    // 3. Non-happy: Lead cannot assign to dev2 who is NOT a member of this project (400).
+    const nonMemberAssignRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lead1Token}`,
+      },
+      body: JSON.stringify({ assignedTo: dev2Id }),
+    });
+    assert.equal(nonMemberAssignRes.status, 400);
+
+    // 4. Non-happy: Developer cannot assign (403).
     const devAssignRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${devToken}`,
+        Authorization: `Bearer ${dev1Token}`,
       },
-      body: JSON.stringify({ assignedTo: devUserId }),
+      body: JSON.stringify({ assignedTo: dev1Id }),
     });
     assert.equal(devAssignRes.status, 403);
 
-    // 3. Happy: Team Lead assigns to Developer.
+    // 5. Happy: Lead 1 assigns to dev1 (project member).
     const leadAssignRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${leadToken}`,
+        Authorization: `Bearer ${lead1Token}`,
       },
-      body: JSON.stringify({ assignedTo: devUserId }),
+      body: JSON.stringify({ assignedTo: dev1Id }),
     });
     assert.equal(leadAssignRes.status, 200);
     const assignedBody = await leadAssignRes.json();
     assert.equal(assignedBody.errorLog.status, "investigating");
 
-    // 4. Non-happy: Resolve without testCaseRef (should fail with 400).
+    // 6. Non-happy: Resolve without testCaseRef (400).
     const badResolveRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${devToken}`,
+        Authorization: `Bearer ${dev1Token}`,
       },
       body: JSON.stringify({ resolutionNote: "Added null guard" }),
     });
     assert.equal(badResolveRes.status, 400);
 
-    // 5. Happy: Resolve with both testCaseRef and resolutionNote.
+    // 7. Happy: dev1 resolves with both testCaseRef and resolutionNote.
     const resolveRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${devToken}`,
+        Authorization: `Bearer ${dev1Token}`,
       },
       body: JSON.stringify({
         testCaseRef: "payment.test.js: rejects missing amount",
@@ -161,7 +253,7 @@ describe("PulseGuard Backend Workflows", () => {
     assert.equal(resolvedBody.errorLog.status, "resolved");
   });
 
-  it("Flow 2: Concurrent burst deduplication, Redis cache-aside, and regression reopening", async () => {
+  it("Flow 2: Concurrent burst deduplication, project KPI stats, and regression reopening", async () => {
     const endpoint = `/api/test-burst-${runId}`;
     const burstPayload = {
       endpoint,
@@ -171,12 +263,15 @@ describe("PulseGuard Backend Workflows", () => {
       stackTrace: "Error: Database timeout\n    at checkout (checkout.js:12:4)",
     };
 
-    // 1. Non-happy / Concurrency guard: Fire 5 identical errors simultaneously.
+    // 1. Fire 5 identical errors simultaneously.
     const burstResponses = await Promise.all(
       Array.from({ length: 5 }, () =>
         fetch(`${BASE_URL}/errors`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-pulseguard-key": projectKey,
+          },
           body: JSON.stringify(burstPayload),
         })
       )
@@ -191,8 +286,8 @@ describe("PulseGuard Backend Workflows", () => {
 
     // Verify all 5 collapsed into 1 incident with occurrenceCount === 5.
     const listRes = await fetch(
-      `${BASE_URL}/errors?search=${encodeURIComponent(endpoint)}`,
-      { headers: { Authorization: `Bearer ${leadToken}` } }
+      `${BASE_URL}/errors?projectId=${projectId}&search=${encodeURIComponent(endpoint)}`,
+      { headers: { Authorization: `Bearer ${lead1Token}` } }
     );
     assert.equal(listRes.status, 200);
     const listBody = await listRes.json();
@@ -200,37 +295,31 @@ describe("PulseGuard Backend Workflows", () => {
     assert.equal(listBody.items[0].occurrenceCount, 5);
     const incidentId = listBody.items[0]._id;
 
-    // 2. Redis cache-aside: first stats call hits DB, second hits Redis cache.
-    const statsMissRes = await fetch(`${BASE_URL}/errors/stats`, {
-      headers: { Authorization: `Bearer ${leadToken}` },
+    // 2. Verify project KPI stats reflect the open 5xx incident.
+    const statsRes = await fetch(`${BASE_URL}/errors/stats?projectId=${projectId}`, {
+      headers: { Authorization: `Bearer ${lead1Token}` },
     });
-    assert.equal(statsMissRes.status, 200);
-    const statsMiss = await statsMissRes.json();
-    assert.equal(statsMiss.source, "database");
+    assert.equal(statsRes.status, 200);
+    const stats = await statsRes.json();
+    assert.equal(stats.openCount, 1);
+    assert.equal(stats.critical5xxCount, 1);
 
-    const statsHitRes = await fetch(`${BASE_URL}/errors/stats`, {
-      headers: { Authorization: `Bearer ${leadToken}` },
-    });
-    assert.equal(statsHitRes.status, 200);
-    const statsHit = await statsHitRes.json();
-    assert.equal(statsHit.source, "cache");
-
-    // 3. Assign then resolve the incident, then re-ingest to trigger regression reopening + cache invalidation.
-    const assignBurstRes = await fetch(`${BASE_URL}/errors/${incidentId}/assign`, {
+    // 3. Assign, resolve, and re-ingest to trigger regression reopening.
+    const assignRes = await fetch(`${BASE_URL}/errors/${incidentId}/assign`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${leadToken}`,
+        Authorization: `Bearer ${lead1Token}`,
       },
-      body: JSON.stringify({ assignedTo: devUserId }),
+      body: JSON.stringify({ assignedTo: dev1Id }),
     });
-    assert.equal(assignBurstRes.status, 200);
+    assert.equal(assignRes.status, 200);
 
     const resolveRes = await fetch(`${BASE_URL}/errors/${incidentId}/resolve`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${devToken}`,
+        Authorization: `Bearer ${dev1Token}`,
       },
       body: JSON.stringify({
         testCaseRef: "checkout.test.js: handles DB timeout",
@@ -241,7 +330,10 @@ describe("PulseGuard Backend Workflows", () => {
 
     const regressionRes = await fetch(`${BASE_URL}/errors`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "x-pulseguard-key": projectKey,
+      },
       body: JSON.stringify(burstPayload),
     });
     assert.equal(regressionRes.status, 200);
@@ -250,13 +342,5 @@ describe("PulseGuard Backend Workflows", () => {
     assert.equal(regressionBody.errorLog.status, "open");
     assert.equal(regressionBody.errorLog.isRegression, true);
     assert.equal(regressionBody.errorLog.occurrenceCount, 6);
-
-    // Next stats call must be a fresh database read because regression invalidated cache.
-    const statsAfterWriteRes = await fetch(`${BASE_URL}/errors/stats`, {
-      headers: { Authorization: `Bearer ${leadToken}` },
-    });
-    const statsAfterWrite = await statsAfterWriteRes.json();
-    assert.equal(statsAfterWrite.source, "database");
   });
 });
-

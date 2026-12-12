@@ -2,7 +2,7 @@ import mongoose from "mongoose";
 
 /**
  * Mongoose schema representing a PulseGuard user.
- * Supports two roles: "lead" (can assign incidents) and "dev" (can investigate and resolve).
+ * Supports two roles: "lead" (owns projects and assigns incidents) and "dev" (joins projects via a lead).
  */
 const userSchema = new mongoose.Schema(
   {
@@ -36,4 +36,3 @@ const userSchema = new mongoose.Schema(
 const User = mongoose.model("User", userSchema);
 
 export default User;
-

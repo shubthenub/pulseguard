@@ -4,7 +4,6 @@ import {
   getErrorStats,
   ingestError,
   listErrors,
-  probeTarget,
   resolveError,
   streamErrors,
 } from "../controllers/errorController.js";
@@ -22,11 +21,6 @@ router.get("/stream", verifyToken, streamErrors);
  * GET /api/errors/stats - Cached summary counts for KPI cards.
  */
 router.get("/stats", verifyToken, getErrorStats);
-
-/**
- * POST /api/errors/probe - Probe an external backend URL and ingest 4xx/5xx/offline faults.
- */
-router.post("/probe", verifyToken, requireBodyFields(["url"]), probeTarget);
 
 /**
  * GET /api/errors - Paginated, filtered list of grouped error incidents.

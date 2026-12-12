@@ -3,10 +3,11 @@ import cors from "cors";
 import express from "express";
 import { connectDatabase } from "./config/db.js";
 import { connectRedis } from "./config/redis.js";
-import { demoFaultEndpoint } from "./controllers/errorController.js";
+import { startProjectMonitor } from "./controllers/projectController.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import authRoutes from "./routes/authRoutes.js";
 import errorRoutes from "./routes/errorRoutes.js";
+import projectRoutes from "./routes/projectRoutes.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -19,8 +20,8 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/projects", projectRoutes);
 app.use("/api/errors", errorRoutes);
-app.all("/api/demo/fault", demoFaultEndpoint);
 
 app.use(errorHandler);
 
@@ -32,6 +33,7 @@ app.use(errorHandler);
 async function startServer() {
   await connectDatabase();
   await connectRedis();
+  startProjectMonitor();
 
   app.listen(PORT, () => {
     console.log(`PulseGuard server listening on port ${PORT}`);
