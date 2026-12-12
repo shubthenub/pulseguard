@@ -548,3 +548,54 @@ export async function resolveError(req, res, next) {
     next(error);
   }
 }
+
+/**
+ * Deletes a resolved incident.
+ * Restricted to the Team Lead who owns the incident's project.
+ *
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ * @returns {Promise<void>}
+ */
+export async function deleteResolvedError(req, res, next) {
+  try {
+    const { id } = req.params;
+
+    const errorLog = await ErrorLog.findById(id);
+    if (!errorLog) {
+      res.status(404).json({ error: "Error incident not found" });
+      return;
+    }
+
+    const project = await Project.findOne({
+      _id: errorLog.projectId,
+      ownerId: req.user.id,
+    }).select("_id");
+    if (!project) {
+      res.status(403).json({ error: "Only the project owner Lead can delete this incident" });
+      return;
+    }
+
+    if (errorLog.status !== "resolved") {
+      res.status(400).json({ error: "Only resolved incidents can be deleted" });
+      return;
+    }
+
+    await ErrorLog.findByIdAndDelete(errorLog._id);
+    await publishErrorEvent(project._id.toString(), {
+      type: "deleted",
+      id: errorLog._id.toString(),
+    });
+
+    console.info("Error deleted", {
+      userId: req.user.id,
+      resourceId: errorLog._id.toString(),
+      action: "delete",
+    });
+
+    res.json({ deletedId: errorLog._id.toString() });
+  } catch (error) {
+    next(error);
+  }
+}

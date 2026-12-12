@@ -101,6 +101,7 @@ The frontend runs on `http://localhost:5173`.
 | `GET` | `/api/projects` | JWT | List projects owned by Lead or joined by Developer |
 | `POST` | `/api/projects` | JWT (`lead`) | Create project (`name`, `serviceUrl`) and generate `projectKey` |
 | `POST` | `/api/projects/:id/members` | JWT (`lead`) | Add developer to project by `email` |
+| `DELETE` | `/api/projects/:id/members/:userId` | JWT (`lead`) | Remove a developer from a project |
 | `PATCH` | `/api/projects/:id/toggle` | JWT (`lead`) | Toggle `isMonitoring` (`Live Monitor` / `Pause Monitor`) |
 | `POST` | `/api/errors` | `x-pulseguard-key` | Ingest error when `isMonitoring` is `true` (`202` ignored when paused) |
 | `GET` | `/api/errors` | JWT | Paginated list for `projectId` (`status`, `category`, `search`, `page`, `limit`) |
@@ -109,6 +110,7 @@ The frontend runs on `http://localhost:5173`.
 | `PATCH` | `/api/errors/:id/assign` | JWT (`lead`) | Assign open incident to a project member (`assignedTo`) |
 | `PATCH` | `/api/errors/:id/unassign` | JWT (`lead`) | Unassign investigating incident and return it to `open` |
 | `PATCH` | `/api/errors/:id/resolve` | JWT | Resolve assigned incident (`testCaseRef`, `resolutionNote`) |
+| `DELETE` | `/api/errors/:id` | JWT (`lead`) | Delete a resolved incident and publish a `deleted` event |
 
 ### Connecting Your Customer API (Drop-in Express Middleware)
 
@@ -146,6 +148,18 @@ Now call `http://localhost:4000/any-route` directly in Postman: while **Live Mon
 - **Lightweight Request Validation vs. DTOs:** Request bodies are validated with a minimal `requireBodyFields` middleware and Mongoose schema constraints rather than formal DTO classes or Zod/Joi schemas to keep the codebase flat and dependency-light.
 - **Fixed Demo Credentials:** Seeded accounts (`lead1`, `lead2`, `dev1`–`dev4`) share a fixed demo password (`demo123`) with no self-service signup flow.
 
+## Test Coverage
+
+The backend workflow suite in `server/tests/workflows.test.js` uses the running Express/MongoDB/Redis stack and covers:
+
+- **Happy workflow:** Lead onboarding, project creation, member addition, Live Monitor activation, incident ingestion, assignment, and developer resolution.
+- **Non-happy workflow:** Other tenants cannot access the project, unassigned incidents cannot be resolved, members outside the project cannot receive assignments, and Developers cannot perform Lead assignment actions.
+- **Task 1:** Open incidents cannot be deleted, cross-owner and Developer deletion are denied, the owner can delete a resolved incident, and repeated deletion returns `404`.
+- **Task 2:** The pure CSV builder emits the exact requested columns and escapes quotes and text.
+- **Task 3:** Developers and other project owners cannot remove a member; the owning Lead can remove a Developer and the returned project excludes that member.
+
+The suite is integration-oriented. It does not replace browser/E2E tests for the CSV download UI or React component interactions.
+
 ## Bugs Found & Fixed During Testing
 
 - **Concurrent Burst Race (`E11000` & Lost Increments):** Firing 5 simultaneous `POST /api/errors` requests for a new signature caused 4 requests to fail with HTTP `500` (`E11000` duplicate key on the unique compound index). Fixed in `server/src/controllers/errorController.js` (`upsertErrorIncident`) by catching `E11000` and performing an atomic `findByIdAndUpdate` with `$inc: { occurrenceCount: 1 }`.
@@ -155,22 +169,24 @@ Now call `http://localhost:4000/any-route` directly in Postman: while **Live Mon
 
 ## Code0 VS Code Extension Tasks
 
-Open this repository in **VS Code** with the **Code0 by Frigga Labs** extension, open the Code0 chat/agent panel, and execute these 3 feature tasks (recording each outcome below):
 
 ### Task 1: Delete Resolved Incidents
 - **Goal:** Allow a Team Lead to delete resolved incidents from a project (`DELETE /api/errors/:id`) and add a Trash button on resolved rows in `IncidentTable.jsx`.
 - **Prompt / Action:** *"Add a Lead-only `DELETE /api/errors/:id` endpoint in `errorController.js` and `errorRoutes.js` that verifies project ownership and deletes a resolved incident, and add a Delete button on resolved rows in `IncidentTable.jsx`."*
 - **Files Touched:**
-- **Outcome / Verification:**
+- **Files Touched:** `server/src/controllers/errorController.js`, `server/src/routes/errorRoutes.js`, `client/src/App.jsx`, `client/src/components/IncidentTable.jsx`, `README.md`
+- **Outcome / Verification:** Added Lead ownership/status validation and deleted resolved incidents through the API; resolved rows now expose a Delete action that invalidates project stats and incident queries. Covered by the Task 1 workflow test in `server/tests/workflows.test.js`.
 
 ### Task 2: Export Project Incidents as CSV
 - **Goal:** Add an **Export CSV** button in `IncidentTable.jsx` to download the currently filtered incidents (`endpoint`, `method`, `statusCode`, `occurrenceCount`, `status`, `assignee`, `testCaseRef`, `lastSeenAt`).
 - **Prompt / Action:** *"Add an Export CSV button to the filter toolbar in `client/src/components/IncidentTable.jsx` that downloads the visible `items` as a `.csv` file."*
 - **Files Touched:**
-- **Outcome / Verification:**
+- **Files Touched:** `client/src/components/IncidentTable.jsx`, `README.md`
+- **Outcome / Verification:** Added the filter-toolbar Export CSV action. It downloads the currently visible `items` with the requested incident fields as `pulseguard-incidents.csv`. The CSV builder is covered in `server/tests/workflows.test.js`.
 
 ### Task 3: Remove Developer from Project
 - **Goal:** Allow a Team Lead to remove a developer from a project (`DELETE /api/projects/:id/members/:userId`) and display removable member chips in `ProjectBar.jsx`.
 - **Prompt / Action:** *"Add `DELETE /api/projects/:id/members/:userId` in `projectController.js` and `projectRoutes.js`, and render member pills with a remove button in `ProjectBar.jsx` for the Lead."*
 - **Files Touched:**
-- **Outcome / Verification:**
+- **Files Touched:** `server/src/controllers/projectController.js`, `server/src/routes/projectRoutes.js`, `client/src/App.jsx`, `client/src/components/ProjectBar.jsx`, `README.md`
+- **Outcome / Verification:** Added the Lead-only remove-member endpoint and compact removable developer pills; successful removal refreshes project and developer queries. Covered by the Task 3 workflow test in `server/tests/workflows.test.js`.

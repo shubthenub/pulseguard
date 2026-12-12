@@ -28,6 +28,8 @@ const WEBHOOK_URL = `${API_BASE_URL}/errors`;
  * @param {boolean} props.isCreatingProject
  * @param {(payload: { projectId: string, email: string }) => Promise<void>} props.onAddMember
  * @param {boolean} props.isAddingMember
+ * @param {(payload: { projectId: string, userId: string }) => Promise<void>} props.onRemoveMember
+ * @param {boolean} props.isRemovingMember
  * @param {(projectId: string) => void} props.onToggleMonitoring
  * @param {boolean} props.isTogglingMonitoring
  * @param {boolean} props.isStreamConnected
@@ -43,6 +45,8 @@ export default function ProjectBar({
   isCreatingProject,
   onAddMember,
   isAddingMember,
+  onRemoveMember,
+  isRemovingMember,
   onToggleMonitoring,
   isTogglingMonitoring,
   isStreamConnected,
@@ -85,6 +89,16 @@ export default function ProjectBar({
       email: memberEmail.trim(),
     });
     setMemberEmail("");
+  }
+
+  async function handleRemoveMember(userId) {
+    if (!selectedProject) {
+      return;
+    }
+    await onRemoveMember({
+      projectId: selectedProject._id,
+      userId,
+    });
   }
 
   return (
@@ -254,9 +268,25 @@ export default function ProjectBar({
                 )}
                 Add Dev
               </button>
-              <span className="text-[11px] text-[#666666]">
-                {selectedProject.members?.length || 0} devs
-              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {selectedProject.members?.map((member) => (
+                  <span
+                    key={member._id}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border border-[#EAEAEA] bg-white text-[#444444]"
+                  >
+                    {member.name || member.email}
+                    <button
+                      type="button"
+                      disabled={isRemovingMember}
+                      onClick={() => handleRemoveMember(member._id)}
+                      title={`Remove ${member.name || member.email}`}
+                      className="w-3.5 h-3.5 inline-flex items-center justify-center leading-none text-[#888888] hover:text-red-600 disabled:opacity-50"
+                    >
+                      {isRemovingMember ? "…" : "×"}
+                    </button>
+                  </span>
+                ))}
+              </div>
             </form>
           )}
         </div>

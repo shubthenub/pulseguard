@@ -3,6 +3,7 @@ import {
   addProjectMember,
   createProject,
   listProjects,
+  removeProjectMember,
   toggleProjectMonitoring,
 } from "../controllers/projectController.js";
 import { requireRole, verifyToken } from "../middleware/auth.js";
@@ -35,6 +36,16 @@ router.post(
   requireRole("lead"),
   requireBodyFields(["email"]),
   addProjectMember
+);
+
+/**
+ * DELETE /api/projects/:id/members/:userId - Lead removes a Developer.
+ */
+router.delete(
+  "/:id/members/:userId",
+  verifyToken,
+  requireRole("lead"),
+  removeProjectMember
 );
 
 /**

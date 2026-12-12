@@ -191,6 +191,25 @@ export default function App() {
     },
   });
 
+  const removeMemberMutation = useMutation({
+    mutationFn: async ({ projectId, userId }) => {
+      setProjectActionError("");
+      const response = await apiClient.delete(
+        `/projects/${projectId}/members/${userId}`
+      );
+      return response.data.project;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["projects"] });
+      queryClient.invalidateQueries({ queryKey: ["developers", activeProjectId] });
+    },
+    onError: (error) => {
+      setProjectActionError(
+        error.response?.data?.error || "Failed to remove developer"
+      );
+    },
+  });
+
   const toggleMonitoringMutation = useMutation({
     mutationFn: async (projectId) => {
       setProjectActionError("");
@@ -251,6 +270,15 @@ export default function App() {
       setResolveError(
         error.response?.data?.error || "Failed to resolve incident"
       );
+    },
+  });
+
+  const deleteErrorMutation = useMutation({
+    mutationFn: async (incidentId) => {
+      await apiClient.delete(`/errors/${incidentId}`);
+    },
+    onSuccess: () => {
+      invalidateProjectData();
     },
   });
 
@@ -316,6 +344,10 @@ export default function App() {
           isCreatingProject={createProjectMutation.isPending}
           onAddMember={(payload) => addMemberMutation.mutateAsync(payload)}
           isAddingMember={addMemberMutation.isPending}
+          onRemoveMember={(payload) =>
+            removeMemberMutation.mutateAsync(payload)
+          }
+          isRemovingMember={removeMemberMutation.isPending}
           onToggleMonitoring={(id) => toggleMonitoringMutation.mutate(id)}
           isTogglingMonitoring={toggleMonitoringMutation.isPending}
           isStreamConnected={isStreamConnected}
@@ -357,6 +389,14 @@ export default function App() {
                 setResolveTarget(incident);
               }}
               onOpenDetail={(incident) => setDetailTarget(incident)}
+              onDelete={(incidentId) =>
+                deleteErrorMutation.mutate(incidentId)
+              }
+              isDeletingId={
+                deleteErrorMutation.isPending
+                  ? deleteErrorMutation.variables
+                  : null
+              }
             />
           </>
         )}

@@ -225,6 +225,46 @@ export async function addProjectMember(req, res, next) {
 }
 
 /**
+ * Removes a Developer from a Lead-owned project.
+ *
+ * @param {import("express").Request} req
+ * @param {import("express").Response} res
+ * @param {import("express").NextFunction} next
+ * @returns {Promise<void>}
+ */
+export async function removeProjectMember(req, res, next) {
+  try {
+    const { id, userId } = req.params;
+
+    const project = await Project.findOne({ _id: id, ownerId: req.user.id });
+    if (!project) {
+      res.status(404).json({ error: "Project not found or not owned by you" });
+      return;
+    }
+
+    const updated = await Project.findByIdAndUpdate(
+      project._id,
+      { $pull: { members: userId } },
+      { new: true }
+    )
+      .populate("ownerId", "name email")
+      .populate("members", "name email")
+      .lean();
+
+    console.info("Member removed from project", {
+      userId: req.user.id,
+      resourceId: project._id.toString(),
+      action: "remove_member",
+      removedUserId: userId,
+    });
+
+    res.json({ project: updated });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * Toggles Live Monitor (isMonitoring) on a Lead's project.
  * When active, POST /api/errors accepts and deduplicates faults even if the UI is closed.
  *

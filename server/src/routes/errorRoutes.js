@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   assignError,
+  deleteResolvedError,
   getErrorStats,
   ingestError,
   listErrors,
@@ -58,5 +59,10 @@ router.patch(
   requireBodyFields(["testCaseRef", "resolutionNote"]),
   resolveError
 );
+
+/**
+ * DELETE /api/errors/:id - Lead-only deletion of a resolved incident.
+ */
+router.delete("/:id", verifyToken, requireRole("lead"), deleteResolvedError);
 
 export default router;

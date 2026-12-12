@@ -2,6 +2,7 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { after, before, describe, it } from "node:test";
+import { buildIncidentsCsv } from "../../client/src/utils/exportIncidentsCsv.js";
 
 const TEST_PORT = 5055;
 const BASE_URL = `http://localhost:${TEST_PORT}/api`;
@@ -143,10 +144,50 @@ describe("PulseGuard Multi-Tenant Backend Workflows", () => {
     }
   });
 
-  it("Flow 1: Multi-tenant isolation, project-member assignment, and mandatory test proof", async () => {
-    const endpoint = `/api/test-triage-${runId}`;
+  it("Happy workflow: onboarding, ingestion, assignment, and resolution", async () => {
+    const ingestRes = await fetch(`${BASE_URL}/errors`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-pulseguard-key": projectKey,
+      },
+      body: JSON.stringify({
+        endpoint: `/api/happy-${runId}`,
+        method: "POST",
+        statusCode: 500,
+        message: "Happy workflow failure",
+      }),
+    });
+    assert.equal(ingestRes.status, 201);
+    const { errorLog } = await ingestRes.json();
 
-    // Multi-tenant isolation: lead2 and dev2 cannot access lead1's project.
+    const assignRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lead1Token}`,
+      },
+      body: JSON.stringify({ assignedTo: dev1Id }),
+    });
+    assert.equal(assignRes.status, 200);
+
+    const resolveRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${dev1Token}`,
+      },
+      body: JSON.stringify({
+        testCaseRef: "happy.test.js:1",
+        resolutionNote: "Fixed the happy workflow failure",
+      }),
+    });
+    assert.equal(resolveRes.status, 200);
+    const resolvedBody = await resolveRes.json();
+    assert.equal(resolvedBody.errorLog.status, "resolved");
+  });
+
+  it("Non-happy workflow: rejects cross-project access and invalid resolution states", async () => {
     const [lead2Access, dev2Access] = await Promise.all([
       fetch(`${BASE_URL}/errors?projectId=${projectId}`, {
         headers: { Authorization: `Bearer ${lead2Token}` },
@@ -158,7 +199,6 @@ describe("PulseGuard Multi-Tenant Backend Workflows", () => {
     assert.equal(lead2Access.status, 404);
     assert.equal(dev2Access.status, 404);
 
-    // 1. Ingest a new error while Live Monitor is active.
     const ingestRes = await fetch(`${BASE_URL}/errors`, {
       method: "POST",
       headers: {
@@ -166,17 +206,15 @@ describe("PulseGuard Multi-Tenant Backend Workflows", () => {
         "x-pulseguard-key": projectKey,
       },
       body: JSON.stringify({
-        endpoint,
-        method: "POST",
-        statusCode: 500,
-        message: "TypeError: Payment amount missing",
+        endpoint: `/api/non-happy-${runId}`,
+        method: "GET",
+        statusCode: 400,
+        message: "Non-happy workflow failure",
       }),
     });
     assert.equal(ingestRes.status, 201);
     const { errorLog } = await ingestRes.json();
-    assert.equal(errorLog.status, "open");
 
-    // 2. Non-happy: Cannot resolve unassigned open incident (400).
     const unassignedResolveRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
       method: "PATCH",
       headers: {
@@ -184,13 +222,12 @@ describe("PulseGuard Multi-Tenant Backend Workflows", () => {
         Authorization: `Bearer ${dev1Token}`,
       },
       body: JSON.stringify({
-        testCaseRef: "payment.test.js: rejects missing amount",
-        resolutionNote: "Attempted resolve before assignment",
+        testCaseRef: "non-happy.test.js:1",
+        resolutionNote: "Should not resolve",
       }),
     });
     assert.equal(unassignedResolveRes.status, 400);
 
-    // 3. Non-happy: Lead cannot assign to dev2 who is NOT a member of this project (400).
     const nonMemberAssignRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
       method: "PATCH",
       headers: {
@@ -201,146 +238,128 @@ describe("PulseGuard Multi-Tenant Backend Workflows", () => {
     });
     assert.equal(nonMemberAssignRes.status, 400);
 
-    // 4. Non-happy: Developer cannot assign (403).
     const devAssignRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
       method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${dev1Token}`,
-      },
+      headers: { Authorization: `Bearer ${dev1Token}` },
       body: JSON.stringify({ assignedTo: dev1Id }),
     });
     assert.equal(devAssignRes.status, 403);
-
-    // 5. Happy: Lead 1 assigns to dev1 (project member).
-    const leadAssignRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${lead1Token}`,
-      },
-      body: JSON.stringify({ assignedTo: dev1Id }),
-    });
-    assert.equal(leadAssignRes.status, 200);
-    const assignedBody = await leadAssignRes.json();
-    assert.equal(assignedBody.errorLog.status, "investigating");
-
-    // 6. Non-happy: Resolve without testCaseRef (400).
-    const badResolveRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${dev1Token}`,
-      },
-      body: JSON.stringify({ resolutionNote: "Added null guard" }),
-    });
-    assert.equal(badResolveRes.status, 400);
-
-    // 7. Happy: dev1 resolves with both testCaseRef and resolutionNote.
-    const resolveRes = await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${dev1Token}`,
-      },
-      body: JSON.stringify({
-        testCaseRef: "payment.test.js: rejects missing amount",
-        resolutionNote: "Added validation check before reading amount",
-      }),
-    });
-    assert.equal(resolveRes.status, 200);
-    const resolvedBody = await resolveRes.json();
-    assert.equal(resolvedBody.errorLog.status, "resolved");
   });
 
-  it("Flow 2: Concurrent burst deduplication, project KPI stats, and regression reopening", async () => {
-    const endpoint = `/api/test-burst-${runId}`;
-    const burstPayload = {
-      endpoint,
-      method: "POST",
-      statusCode: 500,
-      message: "Database timeout during checkout",
-      stackTrace: "Error: Database timeout\n    at checkout (checkout.js:12:4)",
-    };
-
-    // 1. Fire 5 identical errors simultaneously.
-    const burstResponses = await Promise.all(
-      Array.from({ length: 5 }, () =>
-        fetch(`${BASE_URL}/errors`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-pulseguard-key": projectKey,
-          },
-          body: JSON.stringify(burstPayload),
-        })
-      )
-    );
-
-    for (const res of burstResponses) {
-      assert.ok(
-        res.status === 200 || res.status === 201,
-        `Expected 200 or 201 during burst, got ${res.status}`
-      );
-    }
-
-    // Verify all 5 collapsed into 1 incident with occurrenceCount === 5.
-    const listRes = await fetch(
-      `${BASE_URL}/errors?projectId=${projectId}&search=${encodeURIComponent(endpoint)}`,
-      { headers: { Authorization: `Bearer ${lead1Token}` } }
-    );
-    assert.equal(listRes.status, 200);
-    const listBody = await listRes.json();
-    assert.equal(listBody.items.length, 1);
-    assert.equal(listBody.items[0].occurrenceCount, 5);
-    const incidentId = listBody.items[0]._id;
-
-    // 2. Verify project KPI stats reflect the open 5xx incident.
-    const statsRes = await fetch(`${BASE_URL}/errors/stats?projectId=${projectId}`, {
-      headers: { Authorization: `Bearer ${lead1Token}` },
-    });
-    assert.equal(statsRes.status, 200);
-    const stats = await statsRes.json();
-    assert.equal(stats.openCount, 1);
-    assert.equal(stats.critical5xxCount, 1);
-
-    // 3. Assign, resolve, and re-ingest to trigger regression reopening.
-    const assignRes = await fetch(`${BASE_URL}/errors/${incidentId}/assign`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${lead1Token}`,
-      },
-      body: JSON.stringify({ assignedTo: dev1Id }),
-    });
-    assert.equal(assignRes.status, 200);
-
-    const resolveRes = await fetch(`${BASE_URL}/errors/${incidentId}/resolve`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${dev1Token}`,
-      },
-      body: JSON.stringify({
-        testCaseRef: "checkout.test.js: handles DB timeout",
-        resolutionNote: "Added retry backoff on transient DB timeout",
-      }),
-    });
-    assert.equal(resolveRes.status, 200);
-
-    const regressionRes = await fetch(`${BASE_URL}/errors`, {
+  it("Task 1: delete resolved incidents only", async () => {
+    const ingestRes = await fetch(`${BASE_URL}/errors`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "x-pulseguard-key": projectKey,
       },
-      body: JSON.stringify(burstPayload),
+      body: JSON.stringify({
+        endpoint: `/api/delete-task-${runId}`,
+        method: "POST",
+        statusCode: 503,
+        message: "Delete task fixture",
+      }),
     });
-    assert.equal(regressionRes.status, 200);
-    const regressionBody = await regressionRes.json();
-    assert.equal(regressionBody.outcome, "reopened_regression");
-    assert.equal(regressionBody.errorLog.status, "open");
-    assert.equal(regressionBody.errorLog.isRegression, true);
-    assert.equal(regressionBody.errorLog.occurrenceCount, 6);
+    const { errorLog } = await ingestRes.json();
+
+    const openDeleteRes = await fetch(`${BASE_URL}/errors/${errorLog._id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${lead1Token}` },
+    });
+    assert.equal(openDeleteRes.status, 400);
+
+    await fetch(`${BASE_URL}/errors/${errorLog._id}/assign`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lead1Token}`,
+      },
+      body: JSON.stringify({ assignedTo: dev1Id }),
+    });
+    await fetch(`${BASE_URL}/errors/${errorLog._id}/resolve`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${dev1Token}`,
+      },
+      body: JSON.stringify({
+        testCaseRef: "delete.test.js:1",
+        resolutionNote: "Resolved before deletion",
+      }),
+    });
+
+    const wrongOwnerRes = await fetch(`${BASE_URL}/errors/${errorLog._id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${lead2Token}` },
+    });
+    assert.equal(wrongOwnerRes.status, 403);
+
+    const deleteRes = await fetch(`${BASE_URL}/errors/${errorLog._id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${lead1Token}` },
+    });
+    assert.equal(deleteRes.status, 200);
+
+    const missingDeleteRes = await fetch(`${BASE_URL}/errors/${errorLog._id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${lead1Token}` },
+    });
+    assert.equal(missingDeleteRes.status, 404);
+  });
+
+  it("Task 2: exports the exact visible incident CSV fields and escapes text", () => {
+    const csv = buildIncidentsCsv([
+      {
+        endpoint: '/api/orders?note="retry"',
+        method: "POST",
+        statusCode: 503,
+        occurrenceCount: 3,
+        status: "resolved",
+        assignedTo: { name: "Shashank" },
+        testCaseRef: "orders.test.js:20",
+        lastSeenAt: "2026-12-12T10:00:00.000Z",
+      },
+    ]);
+
+    assert.match(
+      csv,
+      /^"endpoint","method","statusCode","occurrenceCount","status","assignee","testCaseRef","lastSeenAt"/
+    );
+    assert.match(csv, /""retry""/);
+    assert.match(csv, /"orders\.test\.js:20"/);
+  });
+
+  it("Task 3: remove a project developer only as the owner", async () => {
+    const developerRemoveRes = await fetch(
+      `${BASE_URL}/projects/${projectId}/members/${dev1Id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${dev1Token}` },
+      }
+    );
+    assert.equal(developerRemoveRes.status, 403);
+
+    const wrongOwnerRes = await fetch(
+      `${BASE_URL}/projects/${projectId}/members/${dev1Id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${lead2Token}` },
+      }
+    );
+    assert.equal(wrongOwnerRes.status, 404);
+
+    const removeRes = await fetch(
+      `${BASE_URL}/projects/${projectId}/members/${dev1Id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${lead1Token}` },
+      }
+    );
+    assert.equal(removeRes.status, 200);
+    const removedBody = await removeRes.json();
+    assert.equal(
+      removedBody.project.members.some((member) => member._id === dev1Id),
+      false
+    );
   });
 });

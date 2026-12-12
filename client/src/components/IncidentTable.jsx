@@ -10,7 +10,10 @@ import {
   UserPlus,
   UserMinus,
   CheckCircle2,
+  Download,
+  Trash2,
 } from "lucide-react";
+import { buildIncidentsCsv } from "../utils/exportIncidentsCsv.js";
 
 /**
  * Formats an ISO timestamp into a concise local time string.
@@ -67,6 +70,8 @@ function getStatusBadgeClass(status) {
  * @param {string | null} props.unassigningId
  * @param {(incident: object) => void} props.onOpenResolve
  * @param {(incident: object) => void} props.onOpenDetail
+ * @param {(incidentId: string) => void} props.onDelete
+ * @param {string | null} props.isDeletingId
  * @returns {JSX.Element}
  */
 export default function IncidentTable({
@@ -86,10 +91,25 @@ export default function IncidentTable({
   unassigningId,
   onOpenResolve,
   onOpenDetail,
+  onDelete,
+  isDeletingId,
 }) {
   const [selectedDevByIncident, setSelectedDevByIncident] = useState({});
   const isLead = currentUser.role === "lead";
   const defaultDeveloperId = developers[0]?._id || "";
+
+  function handleExportCsv() {
+    const csv = buildIncidentsCsv(items);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "pulseguard-incidents.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <div className="bg-white border border-[#EAEAEA] rounded-lg overflow-hidden">
@@ -128,9 +148,20 @@ export default function IncidentTable({
           </select>
         </div>
 
-        <span className="text-xs text-[#666666]">
-          {total} {total === 1 ? "incident" : "incidents"}
-        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={items.length === 0}
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#EAEAEA] bg-white hover:bg-[#F5F5F5] text-[#171717] transition-colors disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export CSV
+          </button>
+          <span className="text-xs text-[#666666]">
+            {total} {total === 1 ? "incident" : "incidents"}
+          </span>
+        </div>
       </div>
 
       <div className="overflow-x-auto">
@@ -320,6 +351,23 @@ export default function IncidentTable({
                               Resolve
                             </button>
                           )}
+
+                        {isLead && incident.status === "resolved" && (
+                          <button
+                            type="button"
+                            disabled={isDeletingId === incident._id}
+                            onClick={() => onDelete(incident._id)}
+                            title="Delete resolved incident"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-red-200 bg-white hover:bg-red-50 text-red-700 transition-colors disabled:opacity-50"
+                          >
+                            {isDeletingId === incident._id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3 h-3" />
+                            )}
+                            Delete
+                          </button>
+                        )}
 
                         <button
                           type="button"
